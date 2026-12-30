@@ -1,0 +1,67 @@
+name: Windows Desktop CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'windows-v*' ]
+    paths:
+      - 'windows/**'
+      - 'android/http/**'
+      - 'android/spotify/**'
+      - 'android/innertube/**'
+      - '.github/workflows/windows-desktop-ci.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'windows/**'
+      - 'android/http/**'
+      - 'android/spotify/**'
+      - 'android/innertube/**'
+      - '.github/workflows/windows-desktop-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run tests across all desktop modules
+        working-directory: windows
+        run: .\gradlew.bat check --no-daemon --stacktrace
+
+      - name: Build portable Windows x64 distribution
+        working-directory: windows
+        run: .\gradlew.bat :app-desktop:createDistributable --no-daemon
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $src = "windows/app-desktop/build/compose/binaries/main/app/Spotishit"
+          $out = "Spotishit-Windows-x64-portable.zip"
+          Compress-Archive -Path $src -DestinationPath $out -CompressionLevel Optimal -Force
+          Get-FileHash -Path $out -Algorithm SHA256
+
+      - name: Upload portable Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Spotishit-Windows-x64-portable
+          path: Spotishit-Windows-x64-portable.zip
+          retention-days: 30

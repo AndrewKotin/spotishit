@@ -1,0 +1,63 @@
+/*
+ * Spotishit - an open music player framework.
+ * Copyright (C) 2026 Spotishit contributors. Portions are derived from the
+ * upstream projects listed in NOTICE.md, whose authors retain their copyright.
+ *
+ * This file is part of Spotishit and is distributed under the terms of the
+ * GNU Affero General Public License version 3. See LICENSE and NOTICE.md in
+ * the project root. Spotishit is not affiliated with, endorsed by, or
+ * sponsored by any music streaming service.
+ */
+
+package com.music.spotui.desktop.domain.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class ThemePreset(val displayName: String) {
+    SPOTIFY_DARK("Spotify Dark"),
+    ZIRO_DARK("Ziro Dark (Spotishit)"),
+    AMOLED_BLACK("AMOLED Black"),
+    MIDNIGHT_SLATE("Midnight Slate"),
+    CRIMSON_STUDIO("Crimson Studio"),
+    DAYLIGHT("Daylight Light"),
+}
+
+@Serializable
+enum class LookStyle(val displayName: String, val cornerScale: Float) {
+    CLASSIC("Classic", 1.0f),
+    ROUNDED("Rounded", 1.45f),
+    LIQUID_GLASS("Liquid Glass", 1.25f),
+    COMPACT("Compact", 0.75f),
+    SHARP("Sharp", 0.25f),
+}
+
+@Serializable
+data class LyricsSourceSettings(
+    val wordSyncedEnabled: Boolean = true,
+    val lyricsPlusEnabled: Boolean = true,
+    val betterLyricsEnabled: Boolean = true,
+    val paxSenixEnabled: Boolean = true,
+    val neteaseEnabled: Boolean = true,
+    val lrclibEnabled: Boolean = true,
+)
+
+@Serializable
+data class AppSettings(
+    val themePreset: ThemePreset = ThemePreset.SPOTIFY_DARK,
+    val lookStyle: LookStyle = LookStyle.CLASSIC,
+    val uiSchemaVersion: Int = 2,
+    val customAccentHex: String? = null,
+    val musicFolders: List<String> = emptyList(),
+    val cacheLimitMb: Int = 1024,
+    val prefetchNextTrack: Boolean = true,
+    val minimizeToTrayOnClose: Boolean = true,
+    val showTrackNotifications: Boolean = true,
+    val globalMediaKeysEnabled: Boolean = true,
+    val smtcEnabled: Boolean = true,
+    val preferredQuality: AudioQualityTier = AudioQualityTier.LOSSLESS,
+    val ffmpegPath: String = "ffmpeg",
+    val lyricsFontScale: Float = 1.0f,
+    val lyricsSources: LyricsSourceSettings = LyricsSourceSettings(),
+    val audio: AudioPipelineConfig = AudioPipelineConfig(),
+)

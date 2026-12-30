@@ -4,18 +4,20 @@
 
 # Spotishit
 
-**An open music player framework for Android phones and Android TV.**
+**An open music player framework for Android phones, Android TV, and Windows Desktop.**
 
-A modern Jetpack Compose interface, a gapless playback engine, a studio-grade audio pipeline,
+A modern Jetpack Compose & Compose Multiplatform interface, a gapless playback engine, a studio-grade audio pipeline,
 word-synced lyrics and a sandboxed extension host, all in one open-source app.
 
 [![Download](https://img.shields.io/badge/Download-obeliskbots.us-e5484d?style=for-the-badge&logo=android&logoColor=white)](https://obeliskbots.us/spotishit)
+[![Windows Release](https://img.shields.io/badge/Windows%20x64-Portable%20v1.0.0-1ed760?style=for-the-badge&logo=windows&logoColor=black)](https://github.com/AndrewKotin/spotishit/releases)
 
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)
 ![Android 8+](https://img.shields.io/badge/Android-8%2B-3ddc84?logo=android&logoColor=white)
 ![Android TV](https://img.shields.io/badge/Android%20TV-supported-3ddc84?logo=androidtv&logoColor=white)
+![Windows 10/11](https://img.shields.io/badge/Windows-10%2F11-0078d4?logo=windows&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3-7f52ff?logo=kotlin&logoColor=white)
-![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285f4?logo=jetpackcompose&logoColor=white)
+![Jetpack Compose](https://img.shields.io/badge/Compose%20%2F%20CMP-Material%203-4285f4?logo=jetpackcompose&logoColor=white)
 ![Media3](https://img.shields.io/badge/Media3-ExoPlayer-ff6f00)
 
 [Download](#download) ·
@@ -123,6 +125,16 @@ GitHub does not host release builds. To use your own build, see
   the TV, so the TV needs no setup.
 - Settings, themes, extensions and play order sync between devices.
 
+### Windows Desktop (`windows/`)
+A native Compose Multiplatform (Material 3) desktop player sharing Spotishit's core DNA and catalog modules:
+- **Gapless + DJ crossfade float-PCM engine**, 10-band parametric EQ, 16 presets, all **24 effect scenes**, real-time **Speed & Pitch** (Catmull-Rom varispeed + stereo WSOLA), ITU-R BS.1770 LUFS levelling, and soft Peak Limiter.
+- **Spotify catalog & account sync** (1-click clipboard `sp_dc` detection, plus `cURL`, JSON, `cookies.txt`, and raw token support), built-in YouTube Music streaming fallback, local FLAC/MP3/OGG/WAV/M4A library, Smart Cache, and **Offline `.m4a` Downloads** with tags and artwork via FFmpeg.
+- **Word-synced lyrics** racing **LyricsPlus**, **BetterLyrics**, **PaxSenix (Apple Music TTML)**, **NetEase YRC**, Spotify native lyrics, and **LRCLIB**, plus an animated cover-colored mesh backdrop (`AdaptiveMeshBackdrop`), translations, and live timing offset (`-250 / +250 ms`).
+- **Native Windows 10/11 integration**: WinRT **SMTC** media widget (cover art, metadata, and transport controls in the volume overlay / lock screen), System Tray, global hardware media keys, native Win32 file/folder dialogs, and DWM dark title bar.
+- **Orpheon JS extensions** (Mozilla Rhino 1.8.1) with GitHub / GitLab / Codeberg / `.zip` URL installer, **Last.fm & ListenBrainz scrobbling** with offline retry queue, and a local **Listening Stats** screen.
+
+See [`windows/README.md`](windows/README.md), [`windows/BUILD.md`](windows/BUILD.md), and [Windows Releases](https://github.com/AndrewKotin/spotishit/releases) for the standalone portable build.
+
 ### More
 - AI playlists and a DJ mode with vibe, energy and mood controls.
 - Several accounts with per-account profiles.
@@ -184,6 +196,7 @@ flowchart LR
 | [`android/build-logic`](android/build-logic) | Gradle convention plugins and build-time bytecode hooks. |
 | [`modules/plugin-host`](modules/plugin-host) | Plugin discovery, verification, consent, sandboxing and dispatch. |
 | [`android/libs/maven`](android/libs/maven) | The published Spotishit plugin API, so the project builds on its own. |
+| [`windows/`](windows) | Windows Desktop (cross-platform JVM) player built with Kotlin + Compose Multiplatform, reusing `http`, `spotify`, and `innertube`. |
 
 ## Building from source
 
@@ -225,6 +238,23 @@ Uninstall the official release before you install your own build, or the other w
 | `-Pspotishit.bundleDjVoice=true` | Bundles the on-device KittenTTS 2 Pico DJ voice into the `mobile` flavor. The voice files are not part of this repository; see [`android/README.md`](android/README.md). |
 
 More build notes, including targeted test runs, are in [`android/README.md`](android/README.md).
+
+### Windows Desktop
+
+```powershell
+cd windows
+
+# Run unit tests across all desktop modules
+.\gradlew.bat check
+
+# Launch the desktop app from source
+.\gradlew.bat :app-desktop:run
+
+# Build standalone portable Windows x64 image (outputs to app-desktop/build/compose/binaries/main/app/Spotishit/)
+.\gradlew.bat :app-desktop:createDistributable
+```
+
+Full desktop build instructions (including optional FFmpeg setup) are in [`windows/BUILD.md`](windows/BUILD.md).
 
 ## Credits and inspiration
 
