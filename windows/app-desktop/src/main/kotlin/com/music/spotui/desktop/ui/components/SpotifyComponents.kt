@@ -66,6 +66,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -306,29 +310,64 @@ fun SpotifyAddCircleButton(
     val palette = LocalSpotishitPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val borderColor = if (hovered) palette.textPrimary else palette.textSecondary
+    val strokeColor = if (hovered) palette.textPrimary else palette.textSecondary
+    val checkColor = if (palette.isDark) Color.Black else Color.White
 
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .then(
-                if (saved) {
-                    Modifier.background(palette.accent)
-                } else {
-                    Modifier.border(1.5.dp, borderColor, CircleShape)
-                }
-            )
             .hoverable(interactionSource)
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = if (saved) Icons.Default.Check else Icons.Default.Add,
-            contentDescription = if (saved) "В любимых" else "Добавить в любимые",
-            tint = if (saved) (if (palette.isDark) Color.Black else Color.White) else borderColor,
-            modifier = Modifier.size(size * 0.65f),
-        )
+        Canvas(modifier = Modifier.size(size)) {
+            val minDim = minOf(this.size.width, this.size.height)
+            val cx = this.size.width / 2f
+            val cy = this.size.height / 2f
+
+            if (saved) {
+                val r = minDim / 2f
+                drawCircle(color = palette.accent, radius = r, center = Offset(cx, cy))
+                val checkPath = Path().apply {
+                    moveTo(cx - r * 0.42f, cy + r * 0.02f)
+                    lineTo(cx - r * 0.10f, cy + r * 0.34f)
+                    lineTo(cx + r * 0.44f, cy - r * 0.30f)
+                }
+                drawPath(
+                    path = checkPath,
+                    color = checkColor,
+                    style = Stroke(
+                        width = (minDim * 0.115f).coerceAtLeast(1.8f),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
+                )
+            } else {
+                val strokeW = (minDim * 0.092f).coerceAtLeast(1.5f)
+                val r = (minDim - strokeW) / 2f
+                drawCircle(
+                    color = strokeColor,
+                    radius = r,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = strokeW),
+                )
+                val arm = r * 0.48f
+                drawLine(
+                    color = strokeColor,
+                    start = Offset(cx - arm, cy),
+                    end = Offset(cx + arm, cy),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = strokeColor,
+                    start = Offset(cx, cy - arm),
+                    end = Offset(cx, cy + arm),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
     }
 }
 

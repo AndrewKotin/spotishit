@@ -31,8 +31,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -162,7 +162,7 @@ fun StatsScreen(
         if (stats.totalPlays == 0) {
             StudioCard(title = "Пока нет данных за выбранный период") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Default.BarChart, contentDescription = null, tint = palette.accent, modifier = Modifier.size(32.dp))
+                    Icon(Icons.Default.Insights, contentDescription = null, tint = palette.accent, modifier = Modifier.size(32.dp))
                     Text(
                         "Трек засчитывается после половины длительности или 4 минут непрерывного прослушивания (перемотка и пауза не учитываются).",
                         fontSize = 13.sp,

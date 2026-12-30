@@ -12,6 +12,9 @@
 package com.music.spotui.desktop.ui.shell
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.TooltipArea
+import androidx.compose.foundation.TooltipPlacement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,16 +46,15 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DownloadDone
-import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MusicNote
@@ -68,6 +70,7 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SmartDisplay
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -734,9 +737,9 @@ private fun SpotifyTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
         ) {
-            Box {
+            Box(modifier = Modifier.size(34.dp)) {
                 TopUtilityIcon(
-                    icon = Icons.Default.Equalizer,
+                    icon = Icons.Default.Tune,
                     contentDescription = "Эквалайзер и DSP",
                     active = current == NavDestination.AudioStudio,
                     onClick = onOpenAudioStudio,
@@ -744,16 +747,16 @@ private fun SpotifyTopBar(
                 if (dspActive) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
                             .align(Alignment.TopEnd)
-                            .padding(0.dp)
+                            .padding(top = 5.dp, end = 5.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(palette.accent),
                     )
                 }
             }
             TopUtilityIcon(
-                icon = Icons.Default.BarChart,
+                icon = Icons.Default.Insights,
                 contentDescription = "Статистика",
                 active = current == NavDestination.Stats,
                 onClick = onOpenStats,
@@ -772,43 +775,45 @@ private fun SpotifyTopBar(
             )
             Spacer(Modifier.width(6.dp))
 
-            // Account Avatar Pill
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(palette.surfaceRaised)
-                    .clickable(onClick = onOpenAccount),
-                contentAlignment = Alignment.Center,
-            ) {
-                val avatarUrl = authState.user?.images?.bestUrl()
-                if (avatarUrl != null) {
-                    ArtworkThumbnail(artworkUrl = avatarUrl, size = 30.dp, shape = CircleShape)
-                } else {
-                    val initial = authState.user?.displayName?.firstOrNull()?.uppercaseChar()?.toString()
-                        ?: if (authState.isSignedIn) "S" else null
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(if (authState.isSignedIn) Color(0xFFB49BC8) else palette.surfaceSoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (initial != null) {
-                            Text(initial, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        } else {
-                            Icon(Icons.Default.Person, contentDescription = "Войти в Spotify", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+            // Account Avatar Pill (unclipped outer Box so online indicator dot never clips)
+            Box(modifier = Modifier.size(38.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(palette.surfaceRaised)
+                        .clickable(onClick = onOpenAccount),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val avatarUrl = authState.user?.images?.bestUrl()
+                    if (avatarUrl != null) {
+                        ArtworkThumbnail(artworkUrl = avatarUrl, size = 30.dp, shape = CircleShape)
+                    } else {
+                        val initial = authState.user?.displayName?.firstOrNull()?.uppercaseChar()?.toString()
+                            ?: if (authState.isSignedIn) "S" else null
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(if (authState.isSignedIn) Color(0xFFB49BC8) else palette.surfaceSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (initial != null) {
+                                Text(initial, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(Icons.Default.Person, contentDescription = "Войти в Spotify", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
                 if (authState.isSignedIn) {
                     Box(
                         modifier = Modifier
-                            .size(9.dp)
+                            .size(11.dp)
                             .align(Alignment.BottomEnd)
                             .clip(CircleShape)
                             .background(palette.background)
-                            .padding(1.5.dp)
+                            .padding(2.dp)
                             .clip(CircleShape)
                             .background(palette.accent),
                     )
@@ -843,6 +848,37 @@ private fun TopCircleIcon(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DesktopIconTooltip(
+    text: String,
+    content: @Composable () -> Unit,
+) {
+    val palette = LocalSpotishitPalette.current
+    TooltipArea(
+        tooltip = {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(palette.surfaceRaised)
+                    .border(1.dp, palette.outline, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = text,
+                    color = palette.textPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        },
+        delayMillis = 450,
+        tooltipPlacement = TooltipPlacement.CursorPoint(offset = androidx.compose.ui.unit.DpOffset(0.dp, 18.dp)),
+        content = content,
+    )
+}
+
 @Composable
 private fun TopUtilityIcon(
     icon: ImageVector,
@@ -853,20 +889,22 @@ private fun TopUtilityIcon(
     val palette = LocalSpotishitPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier.size(34.dp).hoverable(interactionSource),
-    ) {
-        Icon(
-            icon,
-            contentDescription = contentDescription,
-            tint = when {
-                active -> palette.accent
-                hovered -> palette.textPrimary
-                else -> palette.textSecondary
-            },
-            modifier = Modifier.size(20.dp),
-        )
+    DesktopIconTooltip(text = contentDescription) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.size(34.dp).hoverable(interactionSource),
+        ) {
+            Icon(
+                icon,
+                contentDescription = contentDescription,
+                tint = when {
+                    active -> palette.accent
+                    hovered -> palette.textPrimary
+                    else -> palette.textSecondary
+                },
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -1368,7 +1406,7 @@ private fun SpotifyBottomPlayerBar(
                 SpotifyAddCircleButton(
                     saved = isTrackLiked,
                     onClick = { container.toggleLike(track) },
-                    size = 18.dp,
+                    size = 20.dp,
                 )
             } else {
                 Spacer(Modifier.width(1.dp))
@@ -1483,7 +1521,7 @@ private fun SpotifyBottomPlayerBar(
                 onClick = { onToggleRightMode(RightPanelMode.QUEUE) },
             )
             TransportToggleIcon(
-                icon = Icons.Default.Equalizer,
+                icon = Icons.Default.Tune,
                 contentDescription = "Аудио DSP",
                 active = isAudioStudioOpen,
                 onClick = onOpenAudioStudio,
@@ -1524,31 +1562,33 @@ private fun TransportToggleIcon(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .size(30.dp)
-            .hoverable(interactionSource)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            icon,
-            contentDescription = contentDescription,
-            tint = when {
-                active -> palette.accent
-                hovered -> palette.textPrimary
-                else -> palette.textSecondary
-            },
-            modifier = Modifier.size(19.dp),
-        )
-        Spacer(Modifier.height(2.dp))
-        Box(
+    DesktopIconTooltip(text = contentDescription) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .size(4.dp)
-                .clip(CircleShape)
-                .background(if (active) palette.accent else Color.Transparent),
-        )
+                .size(30.dp)
+                .hoverable(interactionSource)
+                .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = contentDescription,
+                tint = when {
+                    active -> palette.accent
+                    hovered -> palette.textPrimary
+                    else -> palette.textSecondary
+                },
+                modifier = Modifier.size(19.dp),
+            )
+            Spacer(Modifier.height(2.dp))
+            Box(
+                modifier = Modifier
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(if (active) palette.accent else Color.Transparent),
+            )
+        }
     }
 }
 

@@ -51,12 +51,15 @@ private fun buildSpotishitAppIcon(): BitmapPainter {
     val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
     val g = img.createGraphics() as Graphics2D
     g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+    // Match spotishit.ico and Windows tray icon: dark disc with Spotify Green (#1ED760) ring & equalizer bars
     g.color = AwtColor(0x1E, 0xD7, 0x60)
     g.fillOval(2, 2, size - 4, size - 4)
-    g.color = AwtColor(0x00, 0x00, 0x00)
-    g.fillRoundRect(16, 26, 7, 20, 4, 4)
-    g.fillRoundRect(28, 16, 8, 32, 4, 4)
-    g.fillRoundRect(41, 22, 7, 24, 4, 4)
+    g.color = AwtColor(0x0A, 0x0A, 0x0A)
+    g.fillOval(7, 7, size - 14, size - 14)
+    g.color = AwtColor(0x1E, 0xD7, 0x60)
+    g.fillRoundRect(16, 26, 8, 19, 8, 8)
+    g.fillRoundRect(28, 15, 8, 32, 8, 8)
+    g.fillRoundRect(40, 22, 8, 24, 8, 8)
     g.dispose()
     return BitmapPainter(img.toComposeImageBitmap())
 }
