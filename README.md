@@ -247,6 +247,12 @@ came from:
 Code adapted from either project keeps its original credit; the details are in
 [NOTICE.md](NOTICE.md) and [`licenses/UPSTREAM.txt`](licenses/UPSTREAM.txt).
 
+## Contributors
+
+Thank you to everyone who sends code and supports the project:
+
+- **[jo2dan94](https://github.com/jo2dan94)**: pull requests with fixes across the app, and support for the project
+
 ## Contributing
 
 Bug reports, translations and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md)
