@@ -51,6 +51,7 @@ Parts of Spotishit are derived from the following projects. Their authors retain
 - The Monochrome Android app (https://github.com/monochrome-music/mobile), Apache-2.0: the way its sign-in screen receives the result of the verification check on monochrome.st, which the person completes, followed by the `signInCapture: turnstile` option of the extension sign-in window (`com.music.spotui.extensions.ExtensionSignInActivity`). The code is Spotishit's own.
 
 - Temari (https://github.com/WorldObservationLog/Temari), MIT, and its Go port in amcore-go: the block-profile interpreter and x86 key and vector extractor, adapted for the local `spotishit-plugin-ak1ra` extension. Container handling and ALAC sample repair in the same extension also adapt an MIT-licensed reference client. The extension's request flow follows am-hook (https://github.com/itouakirai/am-hook), AGPL-3.0-only, and uses the wrapper-lite endpoints from SyngUp/wrapper (MIT). The extension is available through the plugin catalog.
+- metroserver by the Metrolist project (https://github.com/MetrolistGroup/metroserver), GPL-3.0 (`licenses/metroserver/LICENSE.txt`): the server and the message format of "Listen together" (`server/`); `server/CHANGES.md` lists what was changed.
 
 ## No warranty
 
