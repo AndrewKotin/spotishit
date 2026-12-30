@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.FolderOpen
@@ -50,12 +51,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.desktop.state.AppContainer
+import com.music.spotui.desktop.state.SpotifyBrowserLoginHelper
 import com.music.spotui.desktop.streaming.SpotifyCatalogService.Companion.bestUrl
 import com.music.spotui.desktop.streaming.SpotifySessionManager
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
 import com.music.spotui.desktop.ui.components.ArtworkThumbnail
 import com.music.spotui.desktop.ui.components.trackTextInputFocus
+import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.awt.Desktop
 import java.awt.Toolkit
@@ -81,6 +85,14 @@ fun SpotifyAuthDialog(
     val palette = LocalSpotishitPalette.current
     var cookieInput by remember { mutableStateOf("") }
     var detectedClipboardCookie by remember { mutableStateOf<String?>(null) }
+    val browserLoginAvailable = remember { SpotifyBrowserLoginHelper.isSupportedBrowserAvailable() }
+    var browserLoginJob by remember { mutableStateOf<Job?>(null) }
+    var browserLoginStatus by remember { mutableStateOf<String?>(null) }
+    var browserLoginError by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { browserLoginJob?.cancel() }
+    }
 
     fun scanClipboard() {
         val clip = readClipboardText()?.trim().orEmpty()
@@ -152,13 +164,86 @@ fun SpotifyAuthDialog(
                 } else {
                     Text(
                         text = if (authState.hasAnonymousCatalog) {
-                            "Гостевой каталог уже активен — поиск и воспроизведение работают. Войдите по cookie sp_dc, чтобы загрузить свою медиатеку, миксы и тексты."
+                            "Гостевой каталог уже активен — поиск и воспроизведение работают. Войдите в Spotify, чтобы загрузить свою медиатеку, миксы и тексты."
                         } else {
-                            "Войдите с помощью cookie sp_dc из браузера, чтобы синхронизировать ленту «Главная», плейлисты, любимые треки и тексты."
+                            "Войдите в свой аккаунт Spotify, чтобы синхронизировать ленту «Главная», плейлисты, любимые треки и тексты."
                         },
                         fontSize = 13.sp,
                         color = palette.textSecondary,
                     )
+
+                    if (browserLoginAvailable) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.accent.copy(alpha = 0.12f))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "Быстрый вход без DevTools",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.accent,
+                            )
+                            Text(
+                                browserLoginStatus
+                                    ?: "Откроется официальное окно входа Spotify. После авторизации сессия подключится автоматически, а временный профиль удалится.",
+                                fontSize = 11.sp,
+                                color = palette.textPrimary,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (browserLoginJob?.isActive == true) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                                    SpotifyOutlinedPillButton(
+                                        text = "Отменить",
+                                        onClick = {
+                                            browserLoginJob?.cancel()
+                                            browserLoginJob = null
+                                            browserLoginStatus = null
+                                        },
+                                    )
+                                } else {
+                                    SpotifyPrimaryPillButton(
+                                        text = "Войти в окне Spotify",
+                                        icon = Icons.AutoMirrored.Filled.Login,
+                                        enabled = !authState.isConnecting,
+                                        onClick = {
+                                            browserLoginError = null
+                                            browserLoginStatus = "Подготовка окна входа…"
+                                            browserLoginJob = container.scope.launch {
+                                                val res = SpotifyBrowserLoginHelper.launchAndCaptureCookie(
+                                                    appDataDir = container.appDataDir,
+                                                    onStatus = { st -> browserLoginStatus = st },
+                                                )
+                                                res.onSuccess { cookie ->
+                                                    browserLoginStatus = "Подключение аккаунта…"
+                                                    val signInRes = container.signInSpotify(cookie)
+                                                    if (signInRes.isSuccess) {
+                                                        browserLoginStatus = null
+                                                        onDismiss()
+                                                    } else {
+                                                        browserLoginError = signInRes.exceptionOrNull()?.message
+                                                        browserLoginStatus = null
+                                                    }
+                                                }.onFailure { err ->
+                                                    if (err !is kotlinx.coroutines.CancellationException) {
+                                                        browserLoginError = err.message
+                                                    }
+                                                    browserLoginStatus = null
+                                                }
+                                                browserLoginJob = null
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            browserLoginError?.let { err ->
+                                Text(err, color = palette.highlight, fontSize = 11.sp)
+                            }
+                        }
+                    }
 
                     if (detectedClipboardCookie != null) {
                         Row(

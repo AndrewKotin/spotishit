@@ -83,13 +83,25 @@ class DataLayerTest {
     }
 
     @Test
-    fun `smart cache reports stats and clears cleanly`() {
+    fun `smart cache cleans stale tmp, reports index stats and evicts LRU entries`() {
         val dir = tempFolder.newFolder("cache")
-        val cache = DiskSmartCache(dir, limitMb = 128)
-        File(dir, "sample.cache").writeBytes(ByteArray(4096))
-        val stats = cache.stats()
-        assertEquals(1, stats.entryCount)
-        assertEquals(4096L, stats.usedBytes)
+        val staleTmp = File(dir, "interrupted.cache.tmp").apply { writeBytes(ByteArray(1024)) }
+        val oldFile = File(dir, "old.cache").apply { writeBytes(ByteArray(600_000)) }
+        val newFile = File(dir, "new.cache").apply { writeBytes(ByteArray(600_000)) }
+
+        val cache = DiskSmartCache(dir, limitMb = 1)
+        assertTrue("Stale .tmp files must be removed on init", !staleTmp.exists())
+
+        cache.registerFileForTest(oldFile, lastAccessMs = 1_000L)
+        cache.registerFileForTest(newFile, lastAccessMs = 5_000L)
+        assertEquals(2, cache.stats().entryCount)
+        assertEquals(1_200_000L, cache.stats().usedBytes)
+
+        cache.evictIfNeeded()
+        assertEquals(1, cache.stats().entryCount)
+        assertTrue("Oldest entry must be evicted first", !oldFile.exists())
+        assertTrue("Newer entry must remain", newFile.exists())
+
         cache.clear()
         assertEquals(0, cache.stats().entryCount)
         assertNotNull(cache)

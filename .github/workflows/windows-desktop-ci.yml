@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: windows-desktop-ci-${{ github.ref }}
@@ -43,6 +43,18 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}" -like "refs/tags/windows-v*") {
+            $ver = "${{ github.ref_name }}" -replace '^windows-v', ''
+          } else {
+            $ver = "1.1.0"
+          }
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          Write-Host "Building Spotishit Desktop v$ver"
+
       - name: Run tests across all desktop modules
         working-directory: windows
         run: .\gradlew.bat check --no-daemon --stacktrace
@@ -54,14 +66,67 @@ jobs:
       - name: Package portable zip
         shell: pwsh
         run: |
+          $ver = "${{ steps.version.outputs.version }}"
           $src = "windows/app-desktop/build/compose/binaries/main/app/Spotishit"
-          $out = "Spotishit-Windows-x64-portable.zip"
+          $out = "Spotishit-Windows-x64-v$ver-portable.zip"
           Compress-Archive -Path $src -DestinationPath $out -CompressionLevel Optimal -Force
-          Get-FileHash -Path $out -Algorithm SHA256
+          Write-Host "Created $out"
 
-      - name: Upload portable Windows build artifact
+      - name: Build Inno Setup installer (Spotishit-Setup-x64.exe)
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) {
+            throw "Inno Setup compiler (ISCC.exe) not found on runner"
+          }
+          & $iscc "/DMyAppVersion=$ver" "windows\installer\spotishit.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+          Copy-Item "windows/app-desktop/build/installer/Spotishit-Setup-x64.exe" "Spotishit-Setup-x64.exe" -Force
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $files = @("Spotishit-Setup-x64.exe", "Spotishit-Windows-x64-v$ver-portable.zip")
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLower()
+            "$hash  $f"
+          }
+          $lines | Set-Content -Path "SHA256SUMS.txt" -Encoding ASCII
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Spotishit-Windows-x64-portable
-          path: Spotishit-Windows-x64-portable.zip
+          name: Spotishit-Windows-x64-v${{ steps.version.outputs.version }}
+          path: |
+            Spotishit-Setup-x64.exe
+            Spotishit-Windows-x64-v${{ steps.version.outputs.version }}-portable.zip
+            SHA256SUMS.txt
           retention-days: 30
+
+      - name: Publish GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/windows-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = "${{ steps.version.outputs.version }}"
+          $assets = @(
+            "Spotishit-Setup-x64.exe",
+            "Spotishit-Windows-x64-v$ver-portable.zip",
+            "SHA256SUMS.txt"
+          )
+          $exists = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "Spotishit Desktop v$ver (Windows x64)" --generate-notes
+          }

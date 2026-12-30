@@ -25,16 +25,102 @@ import com.music.spotui.desktop.domain.model.LyricsDocument
 import com.music.spotui.desktop.domain.model.LyricsSyncType
 import com.music.spotui.desktop.domain.model.Track
 import com.music.spotui.desktop.domain.model.TrackSourceType
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Thread-safe bounded LRU cache with per-entry TTL expiration.
+ */
+internal class TtlLruCache<K : Any, V : Any>(
+    private val maxEntries: Int,
+    private val ttlMs: Long,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private data class Entry<V>(val value: V, val expiresAtMs: Long)
+
+    private val map = object : LinkedHashMap<K, Entry<V>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, Entry<V>>?): Boolean =
+            size > maxEntries
+    }
+
+    @Synchronized
+    fun get(key: K): V? {
+        val entry = map[key] ?: return null
+        if (clockMs() >= entry.expiresAtMs) {
+            map.remove(key)
+            return null
+        }
+        return entry.value
+    }
+
+    @Synchronized
+    fun put(key: K, value: V) {
+        map[key] = Entry(value, clockMs() + ttlMs)
+    }
+
+    @Synchronized
+    fun remove(key: K) {
+        map.remove(key)
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+    }
+}
 
 /**
  * Desktop facade over Spotishit's pure-JVM [Spotify] catalog client.
- * Handles automatic token refresh and retries once on HTTP 401.
+ * Adds automatic token refresh with HTTP 401 retry, TTL LRU caching, in-flight request
+ * coalescing, instant frame-0 cache peeking, and mutation invalidation.
  */
 class SpotifyCatalogService(
     private val session: SpotifySessionManager,
 ) {
+    private val homeFeedCache = TtlLruCache<String, SpotifyHomeFeed>(maxEntries = 12, ttlMs = 5L * 60_000L)
+    private val playlistCache = TtlLruCache<String, SpotifyPlaylistDetails>(maxEntries = 48, ttlMs = 10L * 60_000L)
+    private val albumCache = TtlLruCache<String, Pair<SpotifyAlbum, List<Track>>>(maxEntries = 64, ttlMs = 15L * 60_000L)
+    private val artistCache = TtlLruCache<String, SpotifyArtistOverview>(maxEntries = 64, ttlMs = 15L * 60_000L)
+    private val searchCache = TtlLruCache<String, SpotifySearchResult>(maxEntries = 48, ttlMs = 3L * 60_000L)
+    private val radioCache = TtlLruCache<String, List<Track>>(maxEntries = 24, ttlMs = 10L * 60_000L)
+    private val inflight = ConcurrentHashMap<String, CompletableDeferred<Result<Any?>>>()
+
+    fun peekPlaylistDetails(playlistId: String): SpotifyPlaylistDetails? = playlistCache.get(playlistId)
+    fun peekAlbumDetails(albumId: String): Pair<SpotifyAlbum, List<Track>>? = albumCache.get(albumId)
+    fun peekArtistOverview(artistId: String): SpotifyArtistOverview? = artistCache.get(artistId)
+
+    fun clearCaches() {
+        homeFeedCache.clear()
+        playlistCache.clear()
+        albumCache.clear()
+        artistCache.clear()
+        searchCache.clear()
+        radioCache.clear()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T : Any> coalesce(
+        key: String,
+        loader: suspend () -> Result<T>,
+    ): Result<T> {
+        inflight[key]?.let { return it.await() as Result<T> }
+        val deferred = CompletableDeferred<Result<Any?>>()
+        val existing = inflight.putIfAbsent(key, deferred)
+        if (existing != null) return existing.await() as Result<T>
+        return try {
+            val res = loader()
+            deferred.complete(res)
+            res
+        } catch (t: Throwable) {
+            deferred.completeExceptionally(t)
+            throw t
+        } finally {
+            inflight.remove(key, deferred)
+        }
+    }
+
     private suspend fun <T> withCatalogToken(block: suspend () -> Result<T>): Result<T> {
         session.ensureCatalogToken(forceRefresh = false)
         val first = block()
@@ -61,14 +147,24 @@ class SpotifyCatalogService(
         return first
     }
 
-    suspend fun getHomeFeed(facet: String = ""): Result<SpotifyHomeFeed> = withContext(Dispatchers.IO) {
-        withAccountToken { Spotify.home(sectionItemsLimit = 14, facet = facet) }
-    }
+    suspend fun getHomeFeed(facet: String = "", forceRefresh: Boolean = false): Result<SpotifyHomeFeed> =
+        withContext(Dispatchers.IO) {
+            if (!forceRefresh) homeFeedCache.get(facet)?.let { return@withContext Result.success(it) }
+            coalesce("home:$facet") {
+                withAccountToken { Spotify.home(sectionItemsLimit = 14, facet = facet) }
+                    .onSuccess { homeFeedCache.put(facet, it) }
+            }
+        }
 
     suspend fun search(query: String, limit: Int = 25): Result<SpotifySearchResult> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext Result.success(SpotifySearchResult())
-        withCatalogToken { Spotify.search(query = trimmed, limit = limit) }
+        val key = "${trimmed.lowercase()}|$limit"
+        searchCache.get(key)?.let { return@withContext Result.success(it) }
+        coalesce("search:$key") {
+            withCatalogToken { Spotify.search(query = trimmed, limit = limit) }
+                .onSuccess { searchCache.put(key, it) }
+        }
     }
 
     suspend fun getMyPlaylists(): Result<List<SpotifyPlaylist>> = withContext(Dispatchers.IO) {
@@ -130,8 +226,13 @@ class SpotifyCatalogService(
         withAccountToken { Spotify.myArtists(limit = 50, offset = 0).map { it.items } }
     }
 
-    suspend fun getPlaylistDetails(playlistId: String, maxTracks: Int = 1000): Result<SpotifyPlaylistDetails> =
-        withContext(Dispatchers.IO) {
+    suspend fun getPlaylistDetails(
+        playlistId: String,
+        maxTracks: Int = 1000,
+        forceRefresh: Boolean = false,
+    ): Result<SpotifyPlaylistDetails> = withContext(Dispatchers.IO) {
+        if (!forceRefresh) playlistCache.get(playlistId)?.let { return@withContext Result.success(it) }
+        coalesce("pl:$playlistId:$maxTracks") {
             withCatalogToken {
                 val pl = Spotify.playlist(playlistId).getOrElse { return@withCatalogToken Result.failure(it) }
                 val tracks = mutableListOf<Track>()
@@ -161,9 +262,12 @@ class SpotifyCatalogService(
                         offset += consumed
                     }
                 }
-                Result.success(SpotifyPlaylistDetails(pl, tracks.distinctBy { it.id }, uids))
+                val details = SpotifyPlaylistDetails(pl, tracks.distinctBy { it.id }, uids)
+                playlistCache.put(playlistId, details)
+                Result.success(details)
             }
         }
+    }
 
     suspend fun createSpotifyPlaylist(name: String): Result<SpotifyPlaylist> = withContext(Dispatchers.IO) {
         withAccountToken { Spotify.createPlaylist(name.trim().ifBlank { "New Playlist" }) }
@@ -171,17 +275,19 @@ class SpotifyCatalogService(
 
     suspend fun renameSpotifyPlaylist(playlistId: String, newName: String): Result<Unit> = withContext(Dispatchers.IO) {
         withAccountToken { Spotify.editPlaylistAttributes(playlistId, newName = newName.trim()) }
+            .onSuccess { playlistCache.remove(playlistId) }
     }
 
     suspend fun deleteOrUnfollowSpotifyPlaylist(playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
         withAccountToken { Spotify.removePlaylist(playlistId) }
+            .onSuccess { playlistCache.remove(playlistId) }
     }
 
     suspend fun addTrackToSpotifyPlaylist(playlistId: String, spotifyTrackId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             withAccountToken {
                 Spotify.addTracksToPlaylist(playlistId, listOf("spotify:track:$spotifyTrackId"))
-            }
+            }.onSuccess { playlistCache.remove(playlistId) }
         }
 
     suspend fun removeTrackFromSpotifyPlaylist(
@@ -194,32 +300,48 @@ class SpotifyCatalogService(
                 playlistId,
                 listOf(Spotify.PlaylistItemRef(uri = "spotify:track:$spotifyTrackId", uid = itemUid)),
             )
-        }
+        }.onSuccess { playlistCache.remove(playlistId) }
     }
 
-    suspend fun getAlbumDetails(albumId: String): Result<Pair<SpotifyAlbum, List<Track>>> =
-        withContext(Dispatchers.IO) {
+    suspend fun getAlbumDetails(
+        albumId: String,
+        forceRefresh: Boolean = false,
+    ): Result<Pair<SpotifyAlbum, List<Track>>> = withContext(Dispatchers.IO) {
+        if (!forceRefresh) albumCache.get(albumId)?.let { return@withContext Result.success(it) }
+        coalesce("alb:$albumId") {
             withCatalogToken {
                 Spotify.album(albumId).map { album ->
                     val cover = album.images.bestUrl()
                     val tracks = album.tracks?.items.orEmpty()
                         .filter { it.id.isNotBlank() }
                         .map { t -> t.toDesktopTrack(albumFallback = album.name, coverFallback = cover) }
-                    album to tracks
+                    (album to tracks).also { albumCache.put(albumId, it) }
                 }
             }
         }
+    }
 
-    suspend fun getArtistOverview(artistId: String): Result<SpotifyArtistOverview> = withContext(Dispatchers.IO) {
-        withCatalogToken { Spotify.artistOverview(artistId) }
+    suspend fun getArtistOverview(
+        artistId: String,
+        forceRefresh: Boolean = false,
+    ): Result<SpotifyArtistOverview> = withContext(Dispatchers.IO) {
+        if (!forceRefresh) artistCache.get(artistId)?.let { return@withContext Result.success(it) }
+        coalesce("art:$artistId") {
+            withCatalogToken { Spotify.artistOverview(artistId) }
+                .onSuccess { artistCache.put(artistId, it) }
+        }
     }
 
     suspend fun getTrackRadio(spotifyTrackId: String, limit: Int = 40): Result<List<Track>> =
         withContext(Dispatchers.IO) {
-            withCatalogToken {
-                Spotify.trackRadio(spotifyTrackId, limit = limit).map { list ->
-                    list.filter { it.id.isNotBlank() }.map { it.toDesktopTrack() }
-                }
+            val key = "$spotifyTrackId|$limit"
+            radioCache.get(key)?.let { return@withContext Result.success(it) }
+            coalesce("radio:$key") {
+                withCatalogToken {
+                    Spotify.trackRadio(spotifyTrackId, limit = limit).map { list ->
+                        list.filter { it.id.isNotBlank() }.map { it.toDesktopTrack() }
+                    }
+                }.onSuccess { radioCache.put(key, it) }
             }
         }
 

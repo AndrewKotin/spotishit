@@ -64,6 +64,10 @@ import com.music.spotui.desktop.domain.model.AudioQualityTier
 import com.music.spotui.desktop.domain.model.LookStyle
 import com.music.spotui.desktop.domain.model.ThemePreset
 import com.music.spotui.desktop.state.AppContainer
+import com.music.spotui.desktop.state.CURRENT_APP_VERSION
+import com.music.spotui.desktop.state.FfmpegStatus
+import com.music.spotui.desktop.state.GITHUB_REPO_URL
+import com.music.spotui.desktop.state.UpdateCheckState
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
 import com.music.spotui.desktop.ui.components.SpotifyPillChip
 import com.music.spotui.desktop.ui.components.SpotifySlimSlider
@@ -388,7 +392,9 @@ fun SettingsScreen(container: AppContainer) {
 
         // Умный кэш и качество
         StudioCard(title = "Умный кэш и качество") {
+            var artworkStats by remember { mutableStateOf(com.music.spotui.desktop.ui.components.DesktopArtworkLoader.diskCacheStats()) }
             val usedMb = cacheStats.usedBytes / (1024.0 * 1024.0)
+            val artMb = artworkStats.second / (1024.0 * 1024.0)
             val limitMb = settings.cacheLimitMb
             val ratio = (usedMb / limitMb.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
             Row(
@@ -396,19 +402,35 @@ fun SettingsScreen(container: AppContainer) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "Занято: %.1f МБ / %d МБ (%d файл.)".format(usedMb, limitMb, cacheStats.entryCount),
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                )
-                SpotifyOutlinedPillButton(
-                    text = "Очистить кэш",
-                    onClick = {
-                        container.smartCache.clear()
-                        cacheStats = container.smartCache.stats()
-                        container.showToast("Умный кэш очищен")
-                    },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Аудио: %.1f МБ / %d МБ (%d файл.)".format(usedMb, limitMb, cacheStats.entryCount),
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        "Обложки: %.1f МБ (%d файл.) · RAM-лимит 48 МБ".format(artMb, artworkStats.first),
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SpotifyOutlinedPillButton(
+                        text = "Очистить аудио",
+                        onClick = {
+                            container.smartCache.clear()
+                            cacheStats = container.smartCache.stats()
+                            container.showToast("Аудио-кэш очищен")
+                        },
+                    )
+                    SpotifyOutlinedPillButton(
+                        text = "Обложки / каталог",
+                        onClick = {
+                            container.clearArtworkAndCatalogCaches()
+                            artworkStats = 0 to 0L
+                        },
+                    )
+                }
             }
             Spacer(Modifier.height(10.dp))
             LinearProgressIndicator(
@@ -449,6 +471,21 @@ fun SettingsScreen(container: AppContainer) {
 
         // Интеграция с Windows
         StudioCard(title = "Интеграция с Windows") {
+            var startupEnabled by remember { mutableStateOf(container.platform.isLaunchAtStartupEnabled()) }
+            SettingToggleRow(
+                title = "Запускать вместе с Windows",
+                subtitle = "Автоматически запускать Spotishit в системном трее при входе в систему",
+                checked = startupEnabled,
+                onChange = { v ->
+                    val ok = container.platform.setLaunchAtStartup(v)
+                    if (ok) {
+                        startupEnabled = v
+                        container.showToast(if (v) "Автозапуск с Windows включён" else "Автозапуск с Windows отключён")
+                    } else {
+                        container.showToast("Автозапуск доступен только для установленного Spotishit.exe")
+                    }
+                },
+            )
             SettingToggleRow(
                 title = "Сворачивать в системный трей при закрытии",
                 subtitle = "Продолжать воспроизведение в фоне после закрытия окна",
@@ -462,14 +499,14 @@ fun SettingsScreen(container: AppContainer) {
                 onChange = { v -> container.updateSettings { it.copy(globalMediaKeysEnabled = v) } },
             )
             SettingToggleRow(
-                title = "Windows SMTC (виджет в центре уведомлений)",
-                subtitle = "Показывать обложку, трек и кнопки в оверлее громкости Windows 11 и на экране блокировки",
+                title = "Windows SMTC (виджет в Quick Settings)",
+                subtitle = "Показывать обложку, трек, перемотку, shuffle и кнопки в оверлее Windows 11 и на экране блокировки",
                 checked = settings.smtcEnabled,
                 onChange = { v -> container.updateSettings { it.copy(smtcEnabled = v) } },
             )
             SettingToggleRow(
                 title = "Уведомления о смене трека",
-                subtitle = "Показывать системное уведомление при переходе к следующему треку",
+                subtitle = "Показывать карточку трека с обложкой и кнопками управления в уведомлениях Windows 11",
                 checked = settings.showTrackNotifications,
                 onChange = { v -> container.updateSettings { it.copy(showTrackNotifications = v) } },
             )
@@ -565,6 +602,45 @@ fun SettingsScreen(container: AppContainer) {
 
         // Декодер (FFmpeg) и резервная копия
         StudioCard(title = "Декодер (FFmpeg) и резервная копия") {
+            val ffmpegStatus by container.ffmpegBootstrap.status.collectAsState()
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val (statusText, statusColor) = when (val st = ffmpegStatus) {
+                    FfmpegStatus.Checking -> "Проверка FFmpeg…" to palette.textSecondary
+                    is FfmpegStatus.Ready -> "Готов: ${st.version}" + (if (st.managed) " (встроенный)" else "") to palette.accent
+                    FfmpegStatus.Missing -> "Не найден — нажмите кнопку для автоустановки" to palette.highlight
+                    is FfmpegStatus.Downloading -> "${st.stage} ${(st.progress * 100).toInt()}%" to palette.accent
+                    is FfmpegStatus.Error -> "Ошибка: ${st.message}" to palette.highlight
+                }
+                Text(statusText, color = statusColor, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                if (ffmpegStatus !is FfmpegStatus.Downloading) {
+                    Spacer(Modifier.width(8.dp))
+                    SpotifyOutlinedPillButton(
+                        text = if (ffmpegStatus is FfmpegStatus.Ready) "Перепроверить" else "Установить FFmpeg",
+                        onClick = {
+                            if (ffmpegStatus is FfmpegStatus.Ready) {
+                                container.scope.launch {
+                                    container.ffmpegBootstrap.checkAvailability(settings.ffmpegPath)
+                                }
+                            } else {
+                                container.ffmpegBootstrap.startDownloadAndInstall()
+                            }
+                        },
+                    )
+                }
+            }
+            if (ffmpegStatus is FfmpegStatus.Downloading) {
+                val dl = ffmpegStatus as FfmpegStatus.Downloading
+                LinearProgressIndicator(
+                    progress = { dl.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).height(4.dp).clip(RoundedCornerShape(2.dp)),
+                    color = palette.accent,
+                    trackColor = palette.surfaceSoft,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -581,6 +657,9 @@ fun SettingsScreen(container: AppContainer) {
                     text = "Сохранить",
                     onClick = {
                         container.updateSettings { it.copy(ffmpegPath = ffmpegDraft.trim().ifBlank { "ffmpeg" }) }
+                        container.scope.launch {
+                            container.ffmpegBootstrap.checkAvailability(ffmpegDraft.trim().ifBlank { "ffmpeg" })
+                        }
                         container.showToast("Путь к FFmpeg сохранён")
                     },
                 )
@@ -618,6 +697,55 @@ fun SettingsScreen(container: AppContainer) {
                         }
                     },
                 )
+            }
+        }
+
+        // О программе и обновления
+        StudioCard(title = "О программе и обновления") {
+            val updateState by container.updateChecker.state.collectAsState()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Spotishit Desktop v$CURRENT_APP_VERSION",
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    val subtitle = when (val st = updateState) {
+                        UpdateCheckState.Idle -> "Лицензия AGPL-3.0 · Kotlin + Compose Multiplatform"
+                        UpdateCheckState.Checking -> "Проверка обновлений на GitHub…"
+                        is UpdateCheckState.UpToDate -> "Установлена актуальная версия (v${st.currentVersion})"
+                        is UpdateCheckState.UpdateAvailable -> "Доступна новая версия v${st.latestVersion}!"
+                        is UpdateCheckState.Error -> "Ошибка проверки: ${st.message}"
+                    }
+                    Text(
+                        subtitle,
+                        color = if (updateState is UpdateCheckState.UpdateAvailable) palette.accent else palette.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (updateState is UpdateCheckState.UpdateAvailable) {
+                        val upd = updateState as UpdateCheckState.UpdateAvailable
+                        SpotifyPrimaryPillButton(
+                            text = "Скачать v${upd.latestVersion}",
+                            onClick = { runCatching { Desktop.getDesktop().browse(URI(upd.downloadUrl)) } },
+                        )
+                    }
+                    SpotifyOutlinedPillButton(
+                        text = "Проверить обновления",
+                        onClick = { container.updateChecker.checkForUpdatesAsync(force = true) },
+                    )
+                    SpotifyOutlinedPillButton(
+                        text = "GitHub",
+                        icon = Icons.Default.OpenInBrowser,
+                        onClick = { runCatching { Desktop.getDesktop().browse(URI(GITHUB_REPO_URL)) } },
+                    )
+                }
             }
         }
     }

@@ -144,14 +144,14 @@ fun HomeScreen(
     val tracks by container.libraryRepository.tracks.collectAsState()
     val playlists by container.libraryRepository.playlists.collectAsState()
     val settings by container.settingsRepository.settings.collectAsState()
-    val snapshot by container.playbackSnapshot.collectAsState()
+    val currentTrack by container.currentTrack.collectAsState()
     val scanning by container.scanning.collectAsState()
     val palette = LocalSpotishitPalette.current
     var hoveredTileImageUrl by remember { mutableStateOf<String?>(null) }
 
     val ambientColor = rememberArtworkColor(
-        artworkPath = if (hoveredTileImageUrl == null) snapshot.currentTrack?.artworkPath else null,
-        artworkUrl = hoveredTileImageUrl ?: snapshot.currentTrack?.artworkUrl,
+        artworkPath = if (hoveredTileImageUrl == null) currentTrack?.artworkPath else null,
+        artworkUrl = hoveredTileImageUrl ?: currentTrack?.artworkUrl,
         fallback = palette.surfaceRaised,
     )
 
@@ -925,7 +925,7 @@ fun TrackTable(
     onRemoveFromPlaylist: ((Track) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val snapshot by container.playbackSnapshot.collectAsState()
+    val currentTrackId by container.currentTrackId.collectAsState()
     val likedTrackIds by container.likedTrackIds.collectAsState()
     val downloads by container.downloadManager.downloadedEntries.collectAsState()
     val dlStates by container.downloadManager.taskStates.collectAsState()
@@ -958,7 +958,7 @@ fun TrackTable(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             itemsIndexed(tracks, key = { idx, t -> "${t.id}-$idx" }) { idx, track ->
-                val isCurrent = snapshot.currentTrack?.id == track.id
+                val isCurrent = currentTrackId == track.id
                 val isLiked = track.id in likedTrackIds || track.liked
                 val interactionSource = remember { MutableInteractionSource() }
                 val hovered by interactionSource.collectIsHoveredAsState()

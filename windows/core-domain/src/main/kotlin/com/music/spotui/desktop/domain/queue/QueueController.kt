@@ -169,16 +169,20 @@ class QueueController(
     }
 
     fun toggleShuffle(): Boolean = synchronized(lock) {
+        setShuffle(!_state.value.shuffleEnabled)
+    }
+
+    fun setShuffle(enabled: Boolean): Boolean = synchronized(lock) {
         val cur = _state.value
-        val nextShuffle = !cur.shuffleEnabled
+        if (cur.shuffleEnabled == enabled) return enabled
         val activeEntry = cur.currentEntry
 
         if (cur.items.isEmpty()) {
-            _state.value = cur.copy(shuffleEnabled = nextShuffle)
-            return nextShuffle
+            _state.value = cur.copy(shuffleEnabled = enabled)
+            return enabled
         }
 
-        if (nextShuffle) {
+        if (enabled) {
             val shuffled = smartShuffle(unshuffledItems.ifEmpty { cur.items }, pinnedFirst = activeEntry)
             _state.value = cur.copy(
                 items = shuffled,
@@ -195,7 +199,7 @@ class QueueController(
                 shuffleEnabled = false,
             )
         }
-        nextShuffle
+        enabled
     }
 
     fun cycleRepeatMode(): RepeatMode = synchronized(lock) {

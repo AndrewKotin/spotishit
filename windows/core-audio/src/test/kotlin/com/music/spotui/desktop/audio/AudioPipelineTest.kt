@@ -205,4 +205,33 @@ class AudioPipelineTest {
             assertTrue("Pitch shift $semitones st should be non-silent, peak=$peak", peak > 0.1f)
         }
     }
+
+    @Test
+    fun `spectrum analyzer stays idle without consumers and activates on acquire`() {
+        val sink = CapturingAudioSink()
+        val engine = DualDeckAudioEngine(sink = sink, sampleRateHz = 44_100)
+        engine.updateConfig(AudioPipelineConfig(loudnessMode = LoudnessMode.OFF, masterVolume = 1.0f))
+
+        val track = Track(id = "SP", title = "Tone", artist = "Test", sourceUri = "mem://SP", durationMs = 500)
+        engine.playDeck(DualDeckAudioEngine.Deck(track, InMemoryPcmSource(sineStereo(440.0, 12_000, amplitude = 0.6f)), "Local"))
+
+        val out = FloatArray(512 * 2)
+        val sA = FloatArray(512 * 2)
+        val sB = FloatArray(512 * 2)
+
+        // Without consumers, spectrumBars must stay completely zeroed
+        repeat(4) { engine.renderQuantum(out, sA, sB, 512) }
+        assertTrue("Spectrum should remain zeroed when no consumer is active", engine.spectrumBars.value.all { it == 0f })
+
+        // Acquiring a consumer enables analysis on the next throttled tick
+        engine.acquireSpectrum()
+        assertTrue(engine.isSpectrumActive)
+        repeat(4) { engine.renderQuantum(out, sA, sB, 512) }
+        assertTrue("Spectrum should populate once acquired", engine.spectrumBars.value.any { it > 0f })
+
+        // Releasing resets spectrum immediately
+        engine.releaseSpectrum()
+        assertTrue(!engine.isSpectrumActive)
+        assertTrue("Spectrum should reset when released", engine.spectrumBars.value.all { it == 0f })
+    }
 }

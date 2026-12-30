@@ -11,14 +11,17 @@
 
 package com.music.spotui.desktop.platform.windows
 
+import com.music.spotui.desktop.domain.model.RepeatMode
 import com.music.spotui.desktop.domain.model.Track
 import com.music.spotui.desktop.platform.DesktopPlatform
 import com.music.spotui.desktop.platform.DesktopPlatformCallbacks
 import com.music.spotui.desktop.platform.MediaKeyAction
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef
+import com.sun.jna.platform.win32.WinReg
 import com.sun.jna.platform.win32.WinUser
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.win32.StdCallLibrary
@@ -26,8 +29,7 @@ import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.Graphics2D
 import java.awt.Image
-import java.awt.MenuItem
-import java.awt.PopupMenu
+import java.awt.MouseInfo
 import java.awt.RenderingHints
 import java.awt.SystemTray
 import java.awt.TrayIcon
@@ -37,13 +39,16 @@ import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Windows 10/11 desktop integration using JNA + Win32 APIs:
- * - System Tray with live Now Playing status & quick transport controls
- * - Global hardware media keys (`VK_MEDIA_PLAY_PAUSE`, `NEXT`, `PREV`, `STOP`) via Win32 RegisterHotKey
- * - Native Windows notifications (tray toast)
+ * Windows 10/11 desktop integration using JNA + Win32 / WinRT APIs:
+ * - System Tray icon delegating right-click to our modern dark Compose mini-player flyout
+ * - Native Windows 10/11 SMTC v2 (artwork, metadata, live seekbar/timeline, shuffle, repeat)
+ * - Rich Windows 11 Toast Notifications (`Win+N` Notification Center) with artwork & buttons
+ * - Global hardware media keys (`VK_MEDIA_PLAY_PAUSE`, `NEXT`, `PREV`, `STOP`) via RegisterHotKey
  * - Native immersive dark title bar via DWM (`DWMWA_USE_IMMERSIVE_DARK_MODE`)
+ * - Windows auto-start registry integration (`HKCU\...\Run`)
  */
 class WindowsDesktopPlatform : DesktopPlatform {
 
@@ -68,14 +73,27 @@ class WindowsDesktopPlatform : DesktopPlatform {
     @Volatile
     private var mainWindow: Window? = null
     private var trayIcon: TrayIcon? = null
-    private var nowPlayingItem: MenuItem? = null
-    private var playPauseItem: MenuItem? = null
 
+    private val lastPopupTriggerMs = AtomicLong(0L)
     private val mediaKeysEnabled = AtomicBoolean(true)
     private val hotkeyThreadRunning = AtomicBoolean(false)
     private var hotkeyThread: Thread? = null
     private var hotkeyThreadId: Int = 0
-    private val smtc = WindowsSmtcController { action -> callbacks?.onMediaKey(action) }
+
+    private val smtc = WindowsSmtcController(
+        onMediaAction = { action -> callbacks?.onMediaKey(action) },
+        onSeekToMs = { posMs -> callbacks?.onSeekToMs(posMs) },
+        onSetShuffle = { enabled -> callbacks?.onSetShuffle(enabled) },
+        onSetRepeatMode = { mode -> callbacks?.onSetRepeatMode(mode) },
+    )
+    private val toastController = WindowsToastController(
+        onMediaAction = { action -> callbacks?.onMediaKey(action) },
+        onShowMainWindow = { callbacks?.onShowMainWindow() },
+    )
+
+    override fun prepareProcessIdentity(appDataDir: File) {
+        WindowsAppIdentity.ensureRegistered(appDataDir)
+    }
 
     override fun initialize(callbacks: DesktopPlatformCallbacks) {
         this.callbacks = callbacks
@@ -87,40 +105,21 @@ class WindowsDesktopPlatform : DesktopPlatform {
         if (!supportsSystemTray) return
         runCatching {
             val tray = SystemTray.getSystemTray()
-            val popup = PopupMenu()
-
-            val header = MenuItem("Spotishit · Пауза").apply { isEnabled = false }
-            val playPause = MenuItem("Воспроизвести / Пауза").apply {
-                addActionListener { cb.onMediaKey(MediaKeyAction.PLAY_PAUSE) }
-            }
-            val next = MenuItem("Следующий трек").apply {
-                addActionListener { cb.onMediaKey(MediaKeyAction.NEXT) }
-            }
-            val prev = MenuItem("Предыдущий трек").apply {
-                addActionListener { cb.onMediaKey(MediaKeyAction.PREVIOUS) }
-            }
-            val show = MenuItem("Открыть Spotishit").apply {
-                addActionListener { cb.onShowMainWindow() }
-            }
-            val exit = MenuItem("Выход").apply {
-                addActionListener { cb.onRequestExit() }
-            }
-
-            popup.add(header)
-            popup.addSeparator()
-            popup.add(playPause)
-            popup.add(next)
-            popup.add(prev)
-            popup.addSeparator()
-            popup.add(show)
-            popup.add(exit)
-
-            val icon = TrayIcon(renderTrayIconImage(), "Spotishit Desktop", popup).apply {
+            // Intentionally pass null PopupMenu: right-click renders our modern dark Compose flyout
+            val icon = TrayIcon(renderTrayIconImage(), "Spotishit Desktop", null).apply {
                 isImageAutoSize = true
                 addActionListener { cb.onShowMainWindow() }
                 addMouseListener(object : MouseAdapter() {
-                    override fun mouseClicked(e: MouseEvent) {
-                        if (e.button == MouseEvent.BUTTON1 && e.clickCount >= 1) {
+                    override fun mouseReleased(e: MouseEvent) {
+                        if (e.button == MouseEvent.BUTTON3 || e.isPopupTrigger) {
+                            val now = System.currentTimeMillis()
+                            val prev = lastPopupTriggerMs.get()
+                            if (now - prev >= 180L && lastPopupTriggerMs.compareAndSet(prev, now)) {
+                                val pt = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+                                    ?: e.locationOnScreen
+                                cb.onTrayMenuRequested(pt.x, pt.y)
+                            }
+                        } else if (e.button == MouseEvent.BUTTON1) {
                             cb.onShowMainWindow()
                         }
                     }
@@ -128,18 +127,29 @@ class WindowsDesktopPlatform : DesktopPlatform {
             }
             tray.add(icon)
             trayIcon = icon
-            nowPlayingItem = header
-            playPauseItem = playPause
         }
     }
 
-    override fun updateNowPlaying(track: Track?, isPlaying: Boolean) {
-        val status = if (isPlaying) "Играет" else "Пауза"
+    override fun updateNowPlaying(
+        track: Track?,
+        isPlaying: Boolean,
+        artworkFile: File?,
+        positionMs: Long,
+        durationMs: Long,
+        shuffleEnabled: Boolean,
+        repeatMode: RepeatMode,
+    ) {
         val label = if (track != null) "${track.title} — ${track.displayArtist}" else "Ожидание"
         trayIcon?.toolTip = "Spotishit · $label".take(120)
-        nowPlayingItem?.label = if (track != null) "$status: ${track.title}".take(60) else "Spotishit · Пауза"
-        playPauseItem?.label = if (isPlaying) "Пауза" else "Воспроизвести"
-        smtc.updateNowPlaying(track, isPlaying)
+        smtc.updateNowPlaying(
+            track = track,
+            isPlaying = isPlaying,
+            artworkFile = artworkFile,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            shuffleEnabled = shuffleEnabled,
+            repeatMode = repeatMode,
+        )
     }
 
     override fun showNotification(title: String, message: String) {
@@ -148,12 +158,71 @@ class WindowsDesktopPlatform : DesktopPlatform {
         }
     }
 
+    override fun showNowPlayingToast(
+        track: Track,
+        isPlaying: Boolean,
+        artworkFile: File?,
+        suppressPopup: Boolean,
+    ) {
+        toastController.showNowPlaying(
+            track = track,
+            isPlaying = isPlaying,
+            artworkFile = artworkFile,
+            suppressPopup = suppressPopup,
+            onFailureFallback = {
+                showNotification(track.title, "${track.displayArtist} · ${track.displayAlbum}")
+            },
+        )
+    }
+
+    override fun clearNowPlayingToast() {
+        toastController.clearNowPlaying()
+    }
+
     override fun setGlobalMediaKeysEnabled(enabled: Boolean) {
         mediaKeysEnabled.set(enabled)
     }
 
     override fun setSmtcEnabled(enabled: Boolean) {
         smtc.setEnabled(enabled)
+    }
+
+    override fun isLaunchAtStartupEnabled(): Boolean {
+        if (!isWindowsOs()) return false
+        return runCatching {
+            Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, RUN_KEY_PATH, RUN_VALUE_NAME)
+        }.getOrDefault(false)
+    }
+
+    override fun setLaunchAtStartup(enabled: Boolean): Boolean {
+        if (!isWindowsOs()) return false
+        return runCatching {
+            if (!enabled) {
+                if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, RUN_KEY_PATH, RUN_VALUE_NAME)) {
+                    Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, RUN_KEY_PATH, RUN_VALUE_NAME)
+                }
+                return@runCatching true
+            }
+            val exePath = resolvePackagedExecutablePath() ?: return@runCatching false
+            Advapi32Util.registryCreateKey(WinReg.HKEY_CURRENT_USER, RUN_KEY_PATH)
+            Advapi32Util.registrySetStringValue(
+                WinReg.HKEY_CURRENT_USER,
+                RUN_KEY_PATH,
+                RUN_VALUE_NAME,
+                "\"$exePath\" --minimized",
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun resolvePackagedExecutablePath(): String? {
+        val cmd = ProcessHandle.current().info().command().orElse(null) ?: return null
+        val file = File(cmd)
+        return if (file.isFile && file.name.equals("Spotishit.exe", ignoreCase = true)) {
+            file.absolutePath
+        } else {
+            null
+        }
     }
 
     override fun applyNativeWindowChrome(window: Window, darkMode: Boolean) {
@@ -242,7 +311,6 @@ class WindowsDesktopPlatform : DesktopPlatform {
         val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
         val g = img.createGraphics() as Graphics2D
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        // Pure black disc with Spotify Green (#1ED760) ring & equalizer bars
         g.color = Color(0x00, 0x00, 0x00)
         g.fillOval(1, 1, size - 2, size - 2)
         g.color = Color(0x1E, 0xD7, 0x60)
@@ -256,6 +324,7 @@ class WindowsDesktopPlatform : DesktopPlatform {
     }
 
     override fun close() {
+        runCatching { toastController.close() }
         runCatching { smtc.close() }
         hotkeyThreadRunning.set(false)
         if (hotkeyThreadId != 0 && isWindowsOs()) {
@@ -270,6 +339,9 @@ class WindowsDesktopPlatform : DesktopPlatform {
     }
 
     companion object {
+        private const val RUN_KEY_PATH = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+        private const val RUN_VALUE_NAME = "Spotishit"
+
         private const val HOTKEY_PLAY_PAUSE = 1001
         private const val HOTKEY_NEXT = 1002
         private const val HOTKEY_PREV = 1003
@@ -282,5 +354,9 @@ class WindowsDesktopPlatform : DesktopPlatform {
 
         fun isWindowsOs(): Boolean =
             System.getProperty("os.name", "").contains("Windows", ignoreCase = true)
+
+        fun prepareProcessIdentityStatic(appDataDir: File) {
+            WindowsAppIdentity.ensureRegistered(appDataDir)
+        }
     }
 }

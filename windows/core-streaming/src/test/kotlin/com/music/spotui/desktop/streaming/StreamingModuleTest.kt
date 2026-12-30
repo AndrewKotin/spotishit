@@ -25,10 +25,17 @@ import com.music.spotui.desktop.streaming.scrobble.ScrobbleSession
 import com.music.spotui.desktop.streaming.scrobble.ScrobbleTrack
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class StreamingModuleTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun `cookie parser handles raw sp_dc and full Cookie headers`() {
@@ -153,5 +160,40 @@ class StreamingModuleTest {
         val picked = YouTubeStreamResolver.pickBestMatch(track, listOf(cover, wrongLen, exact))
         assertNotNull(picked)
         assertEquals("exact1", picked!!.id)
+    }
+
+    @Test
+    fun `youtube video map persists and reloads across resolver instances`() {
+        val mapFile = File(tempFolder.root, "yt-map.json")
+        val first = YouTubeStreamResolver(videoMapFile = mapFile)
+        first.putVideoIdMapping("spotify:abc", "vid12345")
+        first.putVideoIdMapping("spotify:xyz", "vid67890")
+        assertTrue(mapFile.isFile)
+
+        val reloaded = YouTubeStreamResolver(videoMapFile = mapFile)
+        assertEquals("vid12345", reloaded.getMappedVideoId("spotify:abc"))
+        assertEquals("vid67890", reloaded.getMappedVideoId("spotify:xyz"))
+        assertNull(reloaded.getMappedVideoId("spotify:missing"))
+    }
+
+    @Test
+    fun `ttl lru cache expires entries, evicts eldest and supports invalidation`() {
+        var fakeTime = 1_000L
+        val cache = TtlLruCache<String, String>(maxEntries = 2, ttlMs = 500L, clockMs = { fakeTime })
+
+        cache.put("a", "1")
+        cache.put("b", "2")
+        assertEquals("1", cache.get("a")) // Touch "a" so "b" is LRU
+        cache.put("c", "3") // Evicts "b"
+        assertNull(cache.get("b"))
+        assertEquals("1", cache.get("a"))
+        assertEquals("3", cache.get("c"))
+
+        fakeTime += 600L // Past TTL
+        assertNull(cache.get("a"))
+
+        cache.put("d", "4")
+        cache.remove("d")
+        assertNull(cache.get("d"))
     }
 }

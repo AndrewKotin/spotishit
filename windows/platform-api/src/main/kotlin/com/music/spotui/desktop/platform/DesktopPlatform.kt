@@ -11,6 +11,7 @@
 
 package com.music.spotui.desktop.platform
 
+import com.music.spotui.desktop.domain.model.RepeatMode
 import com.music.spotui.desktop.domain.model.Track
 import java.awt.Window
 import java.io.Closeable
@@ -29,6 +30,10 @@ interface DesktopPlatformCallbacks {
     fun onMediaKey(action: MediaKeyAction)
     fun onShowMainWindow()
     fun onRequestExit()
+    fun onTrayMenuRequested(screenX: Int, screenY: Int) = Unit
+    fun onSeekToMs(positionMs: Long) = Unit
+    fun onSetShuffle(enabled: Boolean) = Unit
+    fun onSetRepeatMode(mode: RepeatMode) = Unit
 }
 
 /**
@@ -40,11 +45,33 @@ interface DesktopPlatform : Closeable {
     val platformName: String
     val supportsSystemTray: Boolean
 
+    fun prepareProcessIdentity(appDataDir: File) = Unit
     fun initialize(callbacks: DesktopPlatformCallbacks)
-    fun updateNowPlaying(track: Track?, isPlaying: Boolean)
+    fun updateNowPlaying(
+        track: Track?,
+        isPlaying: Boolean,
+        artworkFile: File? = null,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L,
+        shuffleEnabled: Boolean = false,
+        repeatMode: RepeatMode = RepeatMode.OFF,
+    )
     fun showNotification(title: String, message: String)
+    fun showNowPlayingToast(
+        track: Track,
+        isPlaying: Boolean,
+        artworkFile: File?,
+        suppressPopup: Boolean,
+    ) {
+        if (!suppressPopup) {
+            showNotification(track.title, "${track.displayArtist} · ${track.displayAlbum}")
+        }
+    }
+    fun clearNowPlayingToast() = Unit
     fun setGlobalMediaKeysEnabled(enabled: Boolean)
     fun setSmtcEnabled(enabled: Boolean) = Unit
+    fun isLaunchAtStartupEnabled(): Boolean = false
+    fun setLaunchAtStartup(enabled: Boolean): Boolean = false
     fun applyNativeWindowChrome(window: Window, darkMode: Boolean)
 
     fun pickFolder(title: String): File?
@@ -58,7 +85,15 @@ class NoOpDesktopPlatform : DesktopPlatform {
     override val supportsSystemTray: Boolean = false
 
     override fun initialize(callbacks: DesktopPlatformCallbacks) = Unit
-    override fun updateNowPlaying(track: Track?, isPlaying: Boolean) = Unit
+    override fun updateNowPlaying(
+        track: Track?,
+        isPlaying: Boolean,
+        artworkFile: File?,
+        positionMs: Long,
+        durationMs: Long,
+        shuffleEnabled: Boolean,
+        repeatMode: RepeatMode,
+    ) = Unit
     override fun showNotification(title: String, message: String) = Unit
     override fun setGlobalMediaKeysEnabled(enabled: Boolean) = Unit
     override fun applyNativeWindowChrome(window: Window, darkMode: Boolean) = Unit

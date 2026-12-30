@@ -33,6 +33,7 @@ import com.music.spotui.desktop.domain.model.PersistedPlaybackSession
 import com.music.spotui.desktop.domain.model.PlaybackSnapshot
 import com.music.spotui.desktop.domain.model.PlaybackStatus
 import com.music.spotui.desktop.domain.model.QueueState
+import com.music.spotui.desktop.domain.model.RepeatMode
 import com.music.spotui.desktop.domain.model.Track
 import com.music.spotui.desktop.domain.model.TrackSourceType
 import com.music.spotui.desktop.domain.ports.ResolvedStream
@@ -56,12 +57,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.Closeable
@@ -100,12 +103,34 @@ class AppContainer(
     // Spotify Auth, Catalog & built-in YouTube Audio Stream Resolver
     val spotifySession = SpotifySessionManager(File(appDataDir, "spotify-session.json"))
     val spotifyCatalog = SpotifyCatalogService(spotifySession)
-    val youtubeResolver = YouTubeStreamResolver()
+    val youtubeResolver = YouTubeStreamResolver(
+        videoMapFile = File(appDataDir, "cache/yt-video-map.json"),
+    )
+    private val spotifySnapshotFile = File(appDataDir, "cache/spotify-snapshot.json")
+
+    @Serializable
+    private data class SpotifyLibrarySnapshot(
+        val playlists: List<SpotifyPlaylist> = emptyList(),
+        val likedTracks: List<Track> = emptyList(),
+        val likedTotal: Int = 0,
+        val albums: List<SpotifyAlbum> = emptyList(),
+        val artists: List<SpotifyArtist> = emptyList(),
+    )
+
+    val ffmpegBootstrap = FfmpegBootstrapManager(
+        appDataDir = appDataDir,
+        scope = scope,
+        onToast = { showToast(it) },
+    )
+    val updateChecker = UpdateChecker(
+        appDataDir = appDataDir,
+        scope = scope,
+    )
 
     val downloadManager = DownloadManager(
         downloadsDir = File(appDataDir, "downloads"),
         scope = scope,
-        ffmpegPathProvider = { settingsRepository.settings.value.ffmpegPath.ifBlank { "ffmpeg" } },
+        ffmpegPathProvider = { ffmpegBootstrap.resolveExecutable(settingsRepository.settings.value.ffmpegPath) },
         streamResolverChain = { track, quality -> resolveStreamChain(track, quality) },
         qualityProvider = { settingsRepository.settings.value.preferredQuality },
         onToast = { showToast(it) },
@@ -184,7 +209,7 @@ class AppContainer(
     )
 
     val decoderFactory = AudioDecoderFactory(
-        ffmpegPathProvider = { settingsRepository.settings.value.ffmpegPath.ifBlank { "ffmpeg" } },
+        ffmpegPathProvider = { ffmpegBootstrap.resolveExecutable(settingsRepository.settings.value.ffmpegPath) },
     )
     val queueController = QueueController()
     val audioEngine = DualDeckAudioEngine()
@@ -198,6 +223,19 @@ class AppContainer(
     val playbackSnapshot: StateFlow<PlaybackSnapshot> = audioEngine.snapshot
     val spectrumBars: StateFlow<FloatArray> = audioEngine.spectrumBars
     val queueState: StateFlow<QueueState> = queueController.state
+
+    // Coarse-grained playback flows so non-seekbar screens do not recompose at 15 Hz
+    private val _currentTrack = MutableStateFlow<Track?>(null)
+    val currentTrack: StateFlow<Track?> = _currentTrack.asStateFlow()
+
+    private val _currentTrackId = MutableStateFlow<String?>(null)
+    val currentTrackId: StateFlow<String?> = _currentTrackId.asStateFlow()
+
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _activeSourceLabel = MutableStateFlow("")
+    val activeSourceLabel: StateFlow<String> = _activeSourceLabel.asStateFlow()
 
     private val _currentLyrics = MutableStateFlow<LyricsDocument?>(null)
     val currentLyrics: StateFlow<LyricsDocument?> = _currentLyrics.asStateFlow()
@@ -213,6 +251,7 @@ class AppContainer(
 
     private var lyricsJob: Job? = null
     private var standbyJob: Job? = null
+    private var speculativePrefetchJob: Job? = null
     private var playJob: Job? = null
     private var pendingResumePositionMs: Long = 0L
     private var lastScrobblePlaying: Boolean = false
@@ -269,6 +308,12 @@ class AppContainer(
             }
         }
 
+        // Hydrate sidebar & library instantly from last disk snapshot before network responds
+        loadSpotifySnapshot()
+
+        // Prune artwork disk cache in background on startup
+        scope.launch(Dispatchers.IO) { DesktopArtworkLoader.pruneDiskCache() }
+
         // Restore previous queue & playback position quietly
         restorePlaybackSession()
 
@@ -316,15 +361,151 @@ class AppContainer(
             }
         }
 
-        // Sync tray tooltip & play/pause state with playback snapshot
+        // Check/bootstrap FFmpeg automatically and check GitHub Releases for updates
+        ffmpegBootstrap.ensureAvailableAsync(settingsRepository.settings.value.ffmpegPath, autoDownload = true)
+        updateChecker.checkForUpdatesAsync(force = false, initialDelayMs = 4_000L)
+
+        // Sync tray tooltip, SMTC v2 timeline/controls, rich Toast Notification player, and coarse UI flows
         scope.launch {
+            var lastTrackId: String? = null
+            var lastPlaying = false
+            var lastPushedPosMs = -1L
+            var lastPushedDurMs = -1L
+            var lastPushedWallMs = 0L
+            var lastShuffle = queueController.state.value.shuffleEnabled
+            var lastRepeat = queueController.state.value.repeatMode
+            var currentNotifyCoverFile: File? = null
+            var coverPrepJob: Job? = null
+
+            fun pushNowPlayingToPlatform(
+                track: Track?,
+                playing: Boolean,
+                posMs: Long,
+                durMs: Long,
+                shuffle: Boolean,
+                repeat: RepeatMode,
+                cover: File?,
+            ) {
+                platform.updateNowPlaying(
+                    track = track,
+                    isPlaying = playing,
+                    artworkFile = cover,
+                    positionMs = posMs,
+                    durationMs = durMs,
+                    shuffleEnabled = shuffle,
+                    repeatMode = repeat,
+                )
+                lastPushedPosMs = posMs
+                lastPushedDurMs = durMs
+                lastPushedWallMs = System.currentTimeMillis()
+                lastShuffle = shuffle
+                lastRepeat = repeat
+            }
+
+            launch {
+                queueController.state.collect { q ->
+                    if (q.shuffleEnabled != lastShuffle || q.repeatMode != lastRepeat) {
+                        val snap = audioEngine.snapshot.value
+                        pushNowPlayingToPlatform(
+                            track = snap.currentTrack,
+                            playing = snap.isPlaying,
+                            posMs = snap.positionMs,
+                            durMs = snap.durationMs,
+                            shuffle = q.shuffleEnabled,
+                            repeat = q.repeatMode,
+                            cover = currentNotifyCoverFile,
+                        )
+                    }
+                }
+            }
+
             audioEngine.snapshot.collect { snap ->
-                platform.updateNowPlaying(snap.currentTrack, snap.isPlaying)
+                val track = snap.currentTrack
+                val playing = snap.isPlaying
+                val posMs = snap.positionMs
+                val durMs = snap.durationMs
+                val newId = track?.id
+                val q = queueController.state.value
+                val settings = settingsRepository.settings.value
+
+                if (_currentTrack.value != track) _currentTrack.value = track
+                if (_currentTrackId.value != newId) _currentTrackId.value = newId
+                if (_isPlaying.value != playing) _isPlaying.value = playing
+                if (_activeSourceLabel.value != snap.activeSourceLabel) _activeSourceLabel.value = snap.activeSourceLabel
+
+                val trackChanged = newId != lastTrackId
+                val playingChanged = playing != lastPlaying
+                val now = System.currentTimeMillis()
+
+                if (trackChanged) {
+                    lastTrackId = newId
+                    lastPlaying = playing
+                    coverPrepJob?.cancel()
+                    currentNotifyCoverFile = null
+                    pushNowPlayingToPlatform(track, playing, posMs, durMs, q.shuffleEnabled, q.repeatMode, null)
+
+                    if (track == null) {
+                        platform.clearNowPlayingToast()
+                    } else if (snap.activeSourceLabel != "Restored session") {
+                        coverPrepJob = scope.launch(Dispatchers.IO) {
+                            val cover = DesktopArtworkLoader.resolveNotificationCoverFile(track.artworkPath, track.artworkUrl)
+                            if (audioEngine.snapshot.value.currentTrack?.id == track.id) {
+                                currentNotifyCoverFile = cover
+                                val latest = audioEngine.snapshot.value
+                                val latestQ = queueController.state.value
+                                pushNowPlayingToPlatform(
+                                    track = track,
+                                    playing = latest.isPlaying,
+                                    posMs = latest.positionMs,
+                                    durMs = latest.durationMs,
+                                    shuffle = latestQ.shuffleEnabled,
+                                    repeat = latestQ.repeatMode,
+                                    cover = cover,
+                                )
+                                if (settings.showTrackNotifications || settings.smtcEnabled) {
+                                    platform.showNowPlayingToast(
+                                        track = track,
+                                        isPlaying = latest.isPlaying,
+                                        artworkFile = cover,
+                                        suppressPopup = !settings.showTrackNotifications,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (playingChanged) {
+                    lastPlaying = playing
+                    pushNowPlayingToPlatform(track, playing, posMs, durMs, q.shuffleEnabled, q.repeatMode, currentNotifyCoverFile)
+                    if (track != null && snap.activeSourceLabel != "Restored session" && (settings.showTrackNotifications || settings.smtcEnabled)) {
+                        platform.showNowPlayingToast(
+                            track = track,
+                            isPlaying = playing,
+                            artworkFile = currentNotifyCoverFile,
+                            suppressPopup = true,
+                        )
+                    }
+                } else if (track != null) {
+                    val expectedPos = if (playing && lastPushedPosMs >= 0L) {
+                        lastPushedPosMs + (now - lastPushedWallMs)
+                    } else {
+                        lastPushedPosMs
+                    }
+                    val needsTimelineSync = durMs != lastPushedDurMs ||
+                        kotlin.math.abs(posMs - expectedPos) > 1_500L ||
+                        (playing && now - lastPushedWallMs >= 5_000L)
+                    if (needsTimelineSync) {
+                        pushNowPlayingToPlatform(track, playing, posMs, durMs, q.shuffleEnabled, q.repeatMode, currentNotifyCoverFile)
+                    }
+                }
             }
         }
     }
 
-    fun bindPlatform(onShowWindow: () -> Unit, onExit: () -> Unit) {
+    fun bindPlatform(
+        onShowWindow: () -> Unit,
+        onExit: () -> Unit,
+        onTrayMenuRequested: (Int, Int) -> Unit = { _, _ -> },
+    ) {
         platform.initialize(object : DesktopPlatformCallbacks {
             override fun onMediaKey(action: MediaKeyAction) {
                 when (action) {
@@ -339,9 +520,31 @@ class AppContainer(
 
             override fun onShowMainWindow() = onShowWindow()
             override fun onRequestExit() = onExit()
+            override fun onTrayMenuRequested(screenX: Int, screenY: Int) = onTrayMenuRequested(screenX, screenY)
+            override fun onSeekToMs(positionMs: Long) = seekToMs(positionMs)
+            override fun onSetShuffle(enabled: Boolean) {
+                queueController.setShuffle(enabled)
+                persistPlaybackSessionAsync()
+            }
+            override fun onSetRepeatMode(mode: RepeatMode) {
+                queueController.setRepeatMode(mode)
+                persistPlaybackSessionAsync()
+            }
         })
         platform.setGlobalMediaKeysEnabled(settingsRepository.settings.value.globalMediaKeysEnabled)
         platform.setSmtcEnabled(settingsRepository.settings.value.smtcEnabled)
+    }
+
+    fun openExternalAudioFiles(files: List<File>) {
+        val supported = files.filter { it.isFile && it.extension.lowercase() in LocalMusicScanner.SUPPORTED_EXTENSIONS }
+        if (supported.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            val tracks = supported.mapNotNull { localScanner.readTrackMetadata(it) }
+            if (tracks.isEmpty()) return@launch
+            libraryRepository.upsertTracks(tracks)
+            playFromList(tracks, 0, contextTitle = "Локальные файлы")
+            showToast(if (tracks.size == 1) "Воспроизведение: ${tracks.first().title}" else "Открыто файлов: ${tracks.size}")
+        }
     }
 
     suspend fun signInSpotify(rawCookie: String): Result<SpotifyUser> {
@@ -363,6 +566,8 @@ class AppContainer(
         likedNextOffset = 0
         _spotifyAlbums.value = emptyList()
         _spotifyArtists.value = emptyList()
+        spotifyCatalog.clearCaches()
+        runCatching { spotifySnapshotFile.delete() }
         showToast("Вы вышли из Spotify")
     }
 
@@ -385,13 +590,60 @@ class AppContainer(
         scope.launch {
             _homeLoading.value = true
             try {
-                spotifyCatalog.getHomeFeed(_selectedHomeFacet.value).onSuccess { _spotifyHomeFeed.value = it }
-                spotifyCatalog.getMyPlaylists().onSuccess { _spotifyPlaylists.value = it }
-                refreshLikedSongsFirstPage()
-                spotifyCatalog.getMyAlbums().onSuccess { _spotifyAlbums.value = it }
-                spotifyCatalog.getMyArtists().onSuccess { _spotifyArtists.value = it }
+                coroutineScope {
+                    launch { spotifyCatalog.getHomeFeed(_selectedHomeFacet.value, forceRefresh = true).onSuccess { _spotifyHomeFeed.value = it } }
+                    launch { spotifyCatalog.getMyPlaylists().onSuccess { _spotifyPlaylists.value = it } }
+                    launch { refreshLikedSongsFirstPage() }
+                    launch { spotifyCatalog.getMyAlbums().onSuccess { _spotifyAlbums.value = it } }
+                    launch { spotifyCatalog.getMyArtists().onSuccess { _spotifyArtists.value = it } }
+                }
+                saveSpotifySnapshotAsync()
             } finally {
                 _homeLoading.value = false
+            }
+        }
+    }
+
+    fun clearArtworkAndCatalogCaches() {
+        scope.launch(Dispatchers.IO) {
+            DesktopArtworkLoader.clearCache()
+            spotifyCatalog.clearCaches()
+            runCatching { spotifySnapshotFile.delete() }
+            showToast("Кэш обложек и каталога очищен")
+        }
+    }
+
+    private fun loadSpotifySnapshot() {
+        if (!spotifySnapshotFile.isFile) return
+        runCatching {
+            val snap = sessionJson.decodeFromString<SpotifyLibrarySnapshot>(spotifySnapshotFile.readText(Charsets.UTF_8))
+            if (snap.playlists.isNotEmpty()) _spotifyPlaylists.value = snap.playlists
+            if (snap.likedTracks.isNotEmpty()) {
+                _spotifyLikedTracks.value = snap.likedTracks
+                _spotifyLikedTotal.value = maxOf(snap.likedTotal, snap.likedTracks.size)
+                likedNextOffset = snap.likedTracks.size
+                _spotifyLikedHasMore.value = snap.likedTracks.size < snap.likedTotal
+            }
+            if (snap.albums.isNotEmpty()) _spotifyAlbums.value = snap.albums
+            if (snap.artists.isNotEmpty()) _spotifyArtists.value = snap.artists
+        }
+    }
+
+    private fun saveSpotifySnapshotAsync() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val snap = SpotifyLibrarySnapshot(
+                    playlists = _spotifyPlaylists.value,
+                    likedTracks = _spotifyLikedTracks.value.take(100),
+                    likedTotal = _spotifyLikedTotal.value,
+                    albums = _spotifyAlbums.value,
+                    artists = _spotifyArtists.value,
+                )
+                spotifySnapshotFile.parentFile?.mkdirs()
+                val tmp = File(spotifySnapshotFile.parentFile, "${spotifySnapshotFile.name}.tmp")
+                tmp.writeText(sessionJson.encodeToString(snap), Charsets.UTF_8)
+                if (spotifySnapshotFile.exists()) spotifySnapshotFile.delete()
+                tmp.renameTo(spotifySnapshotFile)
             }
         }
     }
@@ -799,8 +1051,9 @@ class AppContainer(
         // 3. Orpheon JS extension -> built-in YouTube Music resolver
         val resolved = resolveStreamChain(track, quality)
         if (resolved != null) {
-            if (resolved.providerId.startsWith("orpheon.") && settingsRepository.settings.value.prefetchNextTrack) {
-                scope.launch { smartCache.prefetch(track, resolved.uri, resolved.headers) }
+            // Cache ALL stream sources (built-in YouTube AND Orpheon extensions) in the background
+            if (settingsRepository.settings.value.prefetchNextTrack) {
+                scope.launch(Dispatchers.IO) { smartCache.prefetch(track, resolved.uri, resolved.headers) }
             }
             val src = runCatching {
                 decoderFactory.open(resolved.uri, resolved.headers, fallbackDurationMs = track.durationMs)
@@ -823,11 +1076,38 @@ class AppContainer(
             }
         }
         extensionHost.notifyTrackChanged(track)
-        if (settingsRepository.settings.value.showTrackNotifications) {
-            platform.showNotification(track.title, "${track.displayArtist} · ${track.displayAlbum}")
-        }
         if (reloadLyrics) loadLyricsFor(track)
         loadArtistOverviewFor(track)
+        scheduleSpeculativeNextPrefetch()
+    }
+
+    /**
+     * Speculatively warms the next queued track's audio (in Smart Cache), lyrics, and cover art
+     * 2 seconds after playback begins so skipping/gapless transitions start instantaneously.
+     */
+    private fun scheduleSpeculativeNextPrefetch() {
+        speculativePrefetchJob?.cancel()
+        if (!settingsRepository.settings.value.prefetchNextTrack) return
+        speculativePrefetchJob = scope.launch(Dispatchers.IO) {
+            delay(2_000L)
+            val next = queueController.peekNext(manualSkip = false) ?: return@launch
+            val quality = settingsRepository.settings.value.preferredQuality
+            coroutineScope {
+                launch {
+                    if (next.sourceType == TrackSourceType.STREAM &&
+                        downloadManager.getOfflineFile(next.id) == null &&
+                        smartCache.getCachedFile(next.id) == null
+                    ) {
+                        val resolved = resolveStreamChain(next, quality)
+                        if (resolved != null) {
+                            smartCache.prefetch(next, resolved.uri, resolved.headers)
+                        }
+                    }
+                }
+                launch { runCatching { lyricsResolver.resolveLyrics(next) } }
+                launch { runCatching { DesktopArtworkLoader.load(next.artworkPath, next.artworkUrl) } }
+            }
+        }
     }
 
     private fun loadArtistOverviewFor(track: Track) {
@@ -898,6 +1178,7 @@ class AppContainer(
     override fun close() {
         persistPlaybackSessionSync()
         runCatching { scrobbler.close() }
+        runCatching { platform.clearNowPlayingToast() }
         runCatching { platform.close() }
         runCatching { audioEngine.close() }
         runCatching { extensionHost.close() }

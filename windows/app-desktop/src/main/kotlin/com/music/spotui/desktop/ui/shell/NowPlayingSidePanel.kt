@@ -50,10 +50,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,7 +87,9 @@ enum class RightPanelMode {
 @Composable
 fun NowPlayingSidePanel(
     mode: RightPanelMode,
-    snapshot: PlaybackSnapshot,
+    currentTrack: Track?,
+    activeSourceLabel: String,
+    playbackSnapshot: StateFlow<PlaybackSnapshot>,
     isTrackLiked: Boolean,
     contextTitle: String,
     queue: QueueState,
@@ -103,7 +107,7 @@ fun NowPlayingSidePanel(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpotishitPalette.current
-    val track = snapshot.currentTrack
+    val track = currentTrack
     val artPalette = rememberArtworkPalette(
         artworkPath = track?.artworkPath,
         artworkUrl = track?.artworkUrl,
@@ -207,7 +211,7 @@ fun NowPlayingSidePanel(
                             )
                             LyricsPreviewCard(
                                 lyrics = lyrics,
-                                positionMs = snapshot.positionMs,
+                                playbackSnapshot = playbackSnapshot,
                                 accentColor = cardColor,
                                 onOpenLyrics = onOpenCenterLyrics,
                             )
@@ -225,7 +229,7 @@ fun NowPlayingSidePanel(
                         // «Сведения» card
                         CreditsCard(
                             track = track,
-                            sourceLabel = snapshot.activeSourceLabel,
+                            sourceLabel = activeSourceLabel,
                         )
                     }
                 }
@@ -280,10 +284,12 @@ private fun PanelHeader(
 @Composable
 private fun LyricsPreviewCard(
     lyrics: LyricsDocument,
-    positionMs: Long,
+    playbackSnapshot: StateFlow<PlaybackSnapshot>,
     accentColor: Color,
     onOpenLyrics: () -> Unit,
 ) {
+    val snapshot by playbackSnapshot.collectAsState()
+    val positionMs = snapshot.positionMs
     val activeIdx = remember(lyrics, positionMs) {
         lyrics.activeLineIndexAt(positionMs).coerceAtLeast(0)
     }

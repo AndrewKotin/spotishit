@@ -32,6 +32,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.music.spotui.desktop.platform.windows.WindowsDesktopPlatform
 import com.music.spotui.desktop.state.AppContainer
 import com.music.spotui.desktop.theme.SpotishitDesktopTheme
 import com.music.spotui.desktop.theme.paletteFor
@@ -39,12 +40,16 @@ import com.music.spotui.desktop.ui.components.LocalTextInputFocusGuard
 import com.music.spotui.desktop.ui.components.TextInputFocusGuard
 import com.music.spotui.desktop.ui.shell.DesktopShell
 import com.music.spotui.desktop.ui.shell.KeyboardCommand
+import com.music.spotui.desktop.ui.shell.TrayMiniPlayerWindow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import java.awt.Color as AwtColor
 import java.awt.Dimension
+import java.awt.Frame
 import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
+import java.io.File
+import javax.swing.SwingUtilities
 
 private fun buildSpotishitAppIcon(): BitmapPainter {
     val size = 64
@@ -64,104 +69,170 @@ private fun buildSpotishitAppIcon(): BitmapPainter {
     return BitmapPainter(img.toComposeImageBitmap())
 }
 
-fun main() = application {
-    val container = remember { AppContainer() }
-    val settings by container.settingsRepository.settings.collectAsState()
-    var windowVisible by remember { mutableStateOf(true) }
-    val keyCommands = remember { MutableSharedFlow<KeyboardCommand>(extraBufferCapacity = 16) }
-    val textInputFocusGuard = remember { TextInputFocusGuard() }
+fun main(args: Array<String>) {
+    val startMinimized = args.any { it.equals("--minimized", ignoreCase = true) }
+    val externalFiles = args
+        .filterNot { it.startsWith("--") }
+        .map(::File)
+        .filter { it.isFile }
 
-    fun shutdownAndExit() {
-        container.close()
-        exitApplication()
+    // Register explicit Windows AppUserModelID BEFORE creating any AWT/Compose window
+    if (WindowsDesktopPlatform.isWindowsOs()) {
+        WindowsDesktopPlatform.prepareProcessIdentityStatic(AppContainer.defaultAppDataDir())
     }
 
-    LaunchedEffect(Unit) {
-        container.bindPlatform(
-            onShowWindow = { windowVisible = true },
-            onExit = { shutdownAndExit() },
-        )
-    }
+    application {
+        val container = remember { AppContainer() }
+        val settings by container.settingsRepository.settings.collectAsState()
+        var windowVisible by remember { mutableStateOf(!startMinimized) }
+        var mainAwtWindow by remember { mutableStateOf<Frame?>(null) }
+        var trayPopupVisible by remember { mutableStateOf(false) }
+        var trayPopupEverOpened by remember { mutableStateOf(false) }
+        var trayAnchor by remember { mutableStateOf(0 to 0) }
+        val keyCommands = remember { MutableSharedFlow<KeyboardCommand>(extraBufferCapacity = 16) }
+        val textInputFocusGuard = remember { TextInputFocusGuard() }
 
-    val windowState = rememberWindowState(
-        size = DpSize(1320.dp, 840.dp),
-        position = WindowPosition(Alignment.Center),
-    )
-    val appIcon = remember { buildSpotishitAppIcon() }
-
-    Window(
-        onCloseRequest = {
-            if (settings.minimizeToTrayOnClose && container.platform.supportsSystemTray) {
-                windowVisible = false
-            } else {
-                shutdownAndExit()
+        fun showAndFocusMainWindow() {
+            windowVisible = true
+            SwingUtilities.invokeLater {
+                mainAwtWindow?.let { w ->
+                    w.extendedState = w.extendedState and Frame.ICONIFIED.inv()
+                    w.toFront()
+                    w.requestFocus()
+                }
             }
-        },
-        visible = windowVisible,
-        state = windowState,
-        title = "Spotishit",
-        icon = appIcon,
-        onPreviewKeyEvent = { event ->
-            if (event.type != KeyEventType.KeyDown) return@Window false
-            when {
-                event.isCtrlPressed && event.key == Key.F -> {
-                    keyCommands.tryEmit(KeyboardCommand.OpenSearch); true
-                }
-                event.isCtrlPressed && event.key == Key.DirectionRight -> {
-                    container.skipNext(); true
-                }
-                event.isCtrlPressed && event.key == Key.DirectionLeft -> {
-                    container.skipPrevious(); true
-                }
-                event.isCtrlPressed && event.key == Key.DirectionUp -> {
-                    container.adjustVolumeBy(0.05f); true
-                }
-                event.isCtrlPressed && event.key == Key.DirectionDown -> {
-                    container.adjustVolumeBy(-0.05f); true
-                }
-                event.key == Key.Escape -> {
-                    keyCommands.tryEmit(KeyboardCommand.ExitFullscreenLyrics); false
-                }
-                else -> false
-            }
-        },
-        onKeyEvent = { event ->
-            if (event.type != KeyEventType.KeyDown || event.isCtrlPressed || textInputFocusGuard.isTextInputFocused) {
-                return@Window false
-            }
-            when (event.key) {
-                Key.Spacebar -> {
-                    container.togglePlayPause(); true
-                }
-                Key.DirectionRight -> {
-                    container.seekRelativeMs(5_000L); true
-                }
-                Key.DirectionLeft -> {
-                    container.seekRelativeMs(-5_000L); true
-                }
-                Key.M -> {
-                    container.toggleMute(); true
-                }
-                Key.L -> {
-                    keyCommands.tryEmit(KeyboardCommand.ToggleFullscreenLyrics); true
-                }
-                else -> false
-            }
-        },
-    ) {
-        window.minimumSize = Dimension(980, 640)
-        val palette = paletteFor(settings.themePreset, settings.customAccentHex)
-        LaunchedEffect(palette.isDark) {
-            container.platform.applyNativeWindowChrome(window, darkMode = palette.isDark)
         }
 
-        SpotishitDesktopTheme(
-            preset = settings.themePreset,
-            lookStyle = settings.lookStyle,
-            customAccentHex = settings.customAccentHex,
+        fun shutdownAndExit() {
+            trayPopupVisible = false
+            container.close()
+            exitApplication()
+        }
+
+        LaunchedEffect(Unit) {
+            container.bindPlatform(
+                onShowWindow = { showAndFocusMainWindow() },
+                onExit = { shutdownAndExit() },
+                onTrayMenuRequested = { x, y ->
+                    SwingUtilities.invokeLater {
+                        trayAnchor = x to y
+                        trayPopupEverOpened = true
+                        trayPopupVisible = !trayPopupVisible
+                    }
+                },
+            )
+            if (externalFiles.isNotEmpty()) {
+                container.openExternalAudioFiles(externalFiles)
+            }
+        }
+
+        val windowState = rememberWindowState(
+            size = DpSize(1320.dp, 840.dp),
+            position = WindowPosition(Alignment.Center),
+        )
+        val appIcon = remember { buildSpotishitAppIcon() }
+
+        Window(
+            onCloseRequest = {
+                if (settings.minimizeToTrayOnClose && container.platform.supportsSystemTray) {
+                    windowVisible = false
+                } else {
+                    shutdownAndExit()
+                }
+            },
+            visible = windowVisible,
+            state = windowState,
+            title = "Spotishit",
+            icon = appIcon,
+            onPreviewKeyEvent = { event ->
+                if (event.type != KeyEventType.KeyDown) return@Window false
+                when {
+                    event.isCtrlPressed && event.key == Key.F -> {
+                        keyCommands.tryEmit(KeyboardCommand.OpenSearch); true
+                    }
+                    event.isCtrlPressed && event.key == Key.DirectionRight -> {
+                        container.skipNext(); true
+                    }
+                    event.isCtrlPressed && event.key == Key.DirectionLeft -> {
+                        container.skipPrevious(); true
+                    }
+                    event.isCtrlPressed && event.key == Key.DirectionUp -> {
+                        container.adjustVolumeBy(0.05f); true
+                    }
+                    event.isCtrlPressed && event.key == Key.DirectionDown -> {
+                        container.adjustVolumeBy(-0.05f); true
+                    }
+                    event.key == Key.Escape -> {
+                        keyCommands.tryEmit(KeyboardCommand.ExitFullscreenLyrics); false
+                    }
+                    else -> false
+                }
+            },
+            onKeyEvent = { event ->
+                if (event.type != KeyEventType.KeyDown || event.isCtrlPressed || textInputFocusGuard.isTextInputFocused) {
+                    return@Window false
+                }
+                when (event.key) {
+                    Key.Spacebar -> {
+                        container.togglePlayPause(); true
+                    }
+                    Key.DirectionRight -> {
+                        container.seekRelativeMs(5_000L); true
+                    }
+                    Key.DirectionLeft -> {
+                        container.seekRelativeMs(-5_000L); true
+                    }
+                    Key.M -> {
+                        container.toggleMute(); true
+                    }
+                    Key.L -> {
+                        keyCommands.tryEmit(KeyboardCommand.ToggleFullscreenLyrics); true
+                    }
+                    else -> false
+                }
+            },
         ) {
-            CompositionLocalProvider(LocalTextInputFocusGuard provides textInputFocusGuard) {
-                DesktopShell(container = container, keyboardCommands = keyCommands)
+            mainAwtWindow = window
+            window.minimumSize = Dimension(980, 640)
+            val palette = paletteFor(settings.themePreset, settings.customAccentHex)
+            LaunchedEffect(palette.isDark) {
+                container.platform.applyNativeWindowChrome(window, darkMode = palette.isDark)
+            }
+
+            SpotishitDesktopTheme(
+                preset = settings.themePreset,
+                lookStyle = settings.lookStyle,
+                customAccentHex = settings.customAccentHex,
+            ) {
+                CompositionLocalProvider(LocalTextInputFocusGuard provides textInputFocusGuard) {
+                    DesktopShell(container = container, keyboardCommands = keyCommands)
+                }
+            }
+        }
+
+        if (trayPopupEverOpened) {
+            SpotishitDesktopTheme(
+                preset = settings.themePreset,
+                lookStyle = settings.lookStyle,
+                customAccentHex = settings.customAccentHex,
+            ) {
+                TrayMiniPlayerWindow(
+                    visible = trayPopupVisible,
+                    anchorScreenX = trayAnchor.first,
+                    anchorScreenY = trayAnchor.second,
+                    container = container,
+                    onDismiss = { trayPopupVisible = false },
+                    onOpenMainWindow = { showAndFocusMainWindow() },
+                    onOpenLyrics = {
+                        showAndFocusMainWindow()
+                        keyCommands.tryEmit(KeyboardCommand.OpenCenterLyrics)
+                    },
+                    onOpenAudioStudio = {
+                        showAndFocusMainWindow()
+                        keyCommands.tryEmit(KeyboardCommand.OpenAudioStudio)
+                    },
+                    onExit = { shutdownAndExit() },
+                )
             }
         }
     }

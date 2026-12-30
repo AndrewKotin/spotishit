@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -167,6 +168,27 @@ class DualDeckAudioEngine(
 
     @Volatile
     private var lastSnapshotPublishNs: Long = 0L
+
+    private val spectrumConsumers = AtomicInteger(0)
+
+    @Volatile
+    private var lastSpectrumPublishNs: Long = 0L
+
+    val isSpectrumActive: Boolean get() = spectrumConsumers.get() > 0
+
+    fun acquireSpectrum() {
+        spectrumConsumers.incrementAndGet()
+    }
+
+    fun releaseSpectrum() {
+        val remaining = spectrumConsumers.updateAndGet { (it - 1).coerceAtLeast(0) }
+        if (remaining == 0) {
+            synchronized(lock) {
+                spectrum.reset()
+            }
+            _spectrumBars.value = FloatArray(24)
+        }
+    }
 
     private var config: AudioPipelineConfig = AudioPipelineConfig()
     private var playing = false
@@ -484,7 +506,13 @@ class DualDeckAudioEngine(
 
         if (renderedFrames > 0) {
             sink.write(outBuf, renderedFrames)
-            _spectrumBars.value = spectrum.analyze(outBuf, renderedFrames, 2)
+            if (spectrumConsumers.get() > 0) {
+                val nowNs = System.nanoTime()
+                if (nowNs - lastSpectrumPublishNs >= SPECTRUM_INTERVAL_NS) {
+                    lastSpectrumPublishNs = nowNs
+                    _spectrumBars.value = spectrum.analyze(outBuf, renderedFrames, 2)
+                }
+            }
         }
         return renderedFrames
     }
@@ -617,5 +645,6 @@ class DualDeckAudioEngine(
     companion object {
         const val QUANTUM_FRAMES = 512
         private const val SNAPSHOT_INTERVAL_NS = 65_000_000L // ~15 Hz to keep Compose UI responsive
+        private const val SPECTRUM_INTERVAL_NS = 40_000_000L // ~25 Hz when a visualizer is mounted
     }
 }

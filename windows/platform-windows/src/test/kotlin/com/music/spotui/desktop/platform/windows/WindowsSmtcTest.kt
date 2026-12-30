@@ -11,6 +11,7 @@
 
 package com.music.spotui.desktop.platform.windows
 
+import com.music.spotui.desktop.domain.model.RepeatMode
 import com.music.spotui.desktop.domain.model.Track
 import com.sun.jna.Native
 import com.sun.jna.platform.win32.WinDef
@@ -35,7 +36,7 @@ class WindowsSmtcTest {
             setLocation(-10_000, -10_000)
             isVisible = true
         }
-        val controller = WindowsSmtcController {}
+        val controller = WindowsSmtcController(onMediaAction = {})
         try {
             val hwnd = WinDef.HWND(Native.getComponentPointer(frame))
             controller.attach(hwnd)
@@ -50,9 +51,23 @@ class WindowsSmtcTest {
                 sourceUri = "file:///test.flac",
                 artworkUrl = "https://i.scdn.co/image/ab67616d0000b273294d9081b7684160e9a4c56a",
             )
-            controller.updateNowPlaying(track, isPlaying = true)
+            controller.updateNowPlaying(
+                track = track,
+                isPlaying = true,
+                positionMs = 45_000L,
+                durationMs = 243_000L,
+                shuffleEnabled = true,
+                repeatMode = RepeatMode.CONTEXT,
+            )
             controller.awaitIdle(3_000L)
-            controller.updateNowPlaying(track, isPlaying = false)
+            controller.updateNowPlaying(
+                track = track,
+                isPlaying = false,
+                positionMs = 46_000L,
+                durationMs = 243_000L,
+                shuffleEnabled = false,
+                repeatMode = RepeatMode.OFF,
+            )
             controller.awaitIdle(3_000L)
             assertTrue("SMTC update should not error; lastError=${controller.lastError}", controller.lastError == null)
         } finally {

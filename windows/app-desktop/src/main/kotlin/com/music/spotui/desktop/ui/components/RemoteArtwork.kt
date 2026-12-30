@@ -38,14 +38,17 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image as SkiaImage
 import java.io.File
 import java.security.MessageDigest
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.max
@@ -70,48 +73,80 @@ data class ArtworkPalette(
 }
 
 /**
- * In-memory LRU + disk-cached artwork loader backed by Skia's native decoder
+ * Byte-budgeted in-memory LRU + LRU-pruned disk-cached artwork loader backed by Skia's native decoder
  * (supports JPEG, PNG, WebP, GIF from both local paths and HTTPS URLs).
+ *
+ * Optimizations:
+ * - 48 MB RAM budget (evicts eldest bitmaps based on actual RGBA byte size, not unbounded entry count)
+ * - In-flight download coalescing (shared `CompletableDeferred` per URL)
+ * - Synchronous [getMemoryCached] fast path for flicker-free scrolling
+ * - Unified palette/color extraction (single pixel pass)
+ * - 150 MB disk cache pruning with Settings stats/clear support
  */
 object DesktopArtworkLoader {
-    private const val MAX_MEM_ENTRIES = 128
+    private const val MAX_MEM_BYTES = 48L * 1024L * 1024L
+    private const val MAX_DISK_BYTES = 150L * 1024L * 1024L
+    private const val MAX_PALETTE_ENTRIES = 128
 
     @Volatile
-    var diskCacheDir: File = File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home", "."), "SpotishitDesktop/cache/artwork")
-        .apply { mkdirs() }
+    var diskCacheDir: File = File(
+        System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home", "."),
+        "SpotishitDesktop/cache/artwork",
+    ).apply { mkdirs() }
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
-    private val memoryCache: MutableMap<String, ImageBitmap> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, ImageBitmap>(MAX_MEM_ENTRIES, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
-                size > MAX_MEM_ENTRIES
-        }
-    )
+    private data class CachedBitmap(val bitmap: ImageBitmap, val bytes: Long)
 
-    private val colorCache: MutableMap<String, Color> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, Color>(MAX_MEM_ENTRIES, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Color>?): Boolean =
-                size > MAX_MEM_ENTRIES
-        }
-    )
+    private val memLock = Any()
+    private var currentMemBytes = 0L
+    private val memoryCache = LinkedHashMap<String, CachedBitmap>(64, 0.75f, true)
 
     private val paletteCache: MutableMap<String, ArtworkPalette> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, ArtworkPalette>(MAX_MEM_ENTRIES, 0.75f, true) {
+        object : LinkedHashMap<String, ArtworkPalette>(MAX_PALETTE_ENTRIES, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ArtworkPalette>?): Boolean =
-                size > MAX_MEM_ENTRIES
+                size > MAX_PALETTE_ENTRIES
         }
     )
 
-    suspend fun extractPalette(localPath: String?, remoteUrl: String?): ArtworkPalette? {
-        val key = when {
-            !localPath.isNullOrBlank() -> "file:$localPath"
-            !remoteUrl.isNullOrBlank() -> "url:$remoteUrl"
-            else -> return null
+    private val inflightDownloads = ConcurrentHashMap<String, CompletableDeferred<ByteArray?>>()
+
+    private fun keyFor(localPath: String?, remoteUrl: String?): String? = when {
+        !localPath.isNullOrBlank() -> "file:$localPath"
+        !remoteUrl.isNullOrBlank() -> "url:$remoteUrl"
+        else -> null
+    }
+
+    /** Fast non-blocking RAM cache hit used by Compose to prevent flicker during list scrolling. */
+    fun getMemoryCached(localPath: String?, remoteUrl: String?): ImageBitmap? {
+        val key = keyFor(localPath, remoteUrl) ?: return null
+        return synchronized(memLock) { memoryCache[key]?.bitmap }
+    }
+
+    private fun putMemoryCached(key: String, bitmap: ImageBitmap) {
+        val estBytes = (bitmap.width.toLong() * bitmap.height.toLong() * 4L).coerceAtLeast(1024L)
+        if (estBytes > MAX_MEM_BYTES / 2L) return
+        synchronized(memLock) {
+            memoryCache.remove(key)?.let { currentMemBytes -= it.bytes }
+            memoryCache[key] = CachedBitmap(bitmap, estBytes)
+            currentMemBytes += estBytes
+            val it = memoryCache.entries.iterator()
+            while (currentMemBytes > MAX_MEM_BYTES && it.hasNext()) {
+                val eldest = it.next()
+                currentMemBytes -= eldest.value.bytes
+                it.remove()
+            }
         }
+    }
+
+    suspend fun extractDominantColor(localPath: String?, remoteUrl: String?): Color? =
+        extractPalette(localPath, remoteUrl)?.primary
+
+    suspend fun extractPalette(localPath: String?, remoteUrl: String?): ArtworkPalette? {
+        val key = keyFor(localPath, remoteUrl) ?: return null
         paletteCache[key]?.let { return it }
 
         val bitmap = load(localPath, remoteUrl) ?: return null
@@ -234,109 +269,9 @@ object DesktopArtworkLoader {
         }
     }
 
-    suspend fun extractDominantColor(localPath: String?, remoteUrl: String?): Color? {
-        val key = when {
-            !localPath.isNullOrBlank() -> "file:$localPath"
-            !remoteUrl.isNullOrBlank() -> "url:$remoteUrl"
-            else -> return null
-        }
-        colorCache[key]?.let { return it }
-
-        val bitmap = load(localPath, remoteUrl) ?: return null
-        return withContext(Dispatchers.Default) {
-            val w = bitmap.width
-            val h = bitmap.height
-            if (w <= 0 || h <= 0) return@withContext null
-
-            val stepX = max(1, w / 24)
-            val stepY = max(1, h / 24)
-            val row = IntArray(w)
-
-            var rSum = 0.0
-            var gSum = 0.0
-            var bSum = 0.0
-            var wSum = 0.0
-            var fallbackR = 0.0
-            var fallbackG = 0.0
-            var fallbackB = 0.0
-            var fallbackCount = 0
-
-            var y = 0
-            while (y < h) {
-                val ok = runCatching {
-                    bitmap.readPixels(row, startX = 0, startY = y, width = w, height = 1, bufferOffset = 0, stride = w)
-                }.isSuccess
-                if (!ok) return@withContext null
-
-                var x = 0
-                while (x < w) {
-                    val argb = row[x]
-                    val a = (argb ushr 24) and 0xFF
-                    if (a >= 128) {
-                        val r = ((argb ushr 16) and 0xFF) / 255f
-                        val g = ((argb ushr 8) and 0xFF) / 255f
-                        val b = (argb and 0xFF) / 255f
-                        fallbackR += r
-                        fallbackG += g
-                        fallbackB += b
-                        fallbackCount++
-
-                        val maxC = max(r, max(g, b))
-                        val minC = min(r, min(g, b))
-                        val sat = if (maxC > 0f) (maxC - minC) / maxC else 0f
-                        val lum = 0.299f * r + 0.587f * g + 0.114f * b
-                        if (lum in 0.10f..0.85f && sat > 0.14f) {
-                            val weight = (sat * sat * 2.5 + 0.2) * (1.0 - kotlin.math.abs(lum - 0.45) * 0.8)
-                            rSum += r * weight
-                            gSum += g * weight
-                            bSum += b * weight
-                            wSum += weight
-                        }
-                    }
-                    x += stepX
-                }
-                y += stepY
-            }
-
-            val rawR: Float
-            val rawG: Float
-            val rawB: Float
-            if (wSum > 0.0) {
-                rawR = (rSum / wSum).toFloat()
-                rawG = (gSum / wSum).toFloat()
-                rawB = (bSum / wSum).toFloat()
-            } else if (fallbackCount > 0) {
-                rawR = (fallbackR / fallbackCount).toFloat()
-                rawG = (fallbackG / fallbackCount).toFloat()
-                rawB = (fallbackB / fallbackCount).toFloat()
-            } else {
-                return@withContext null
-            }
-
-            // Tune into a rich dark-moody Spotify accent suitable behind crisp white text
-            val hsv = FloatArray(3)
-            java.awt.Color.RGBtoHSB(
-                (rawR.coerceIn(0f, 1f) * 255).toInt(),
-                (rawG.coerceIn(0f, 1f) * 255).toInt(),
-                (rawB.coerceIn(0f, 1f) * 255).toInt(),
-                hsv,
-            )
-            hsv[1] = hsv[1].coerceAtMost(0.76f)
-            hsv[2] = hsv[2].coerceIn(0.24f, 0.46f)
-            val tuned = java.awt.Color.HSBtoRGB(hsv[0], hsv[1], hsv[2])
-            val color = Color(tuned or (0xFF shl 24))
-            colorCache[key] = color
-            color
-        }
-    }
-
     suspend fun load(localPath: String?, remoteUrl: String?): ImageBitmap? {
-        val key = when {
-            !localPath.isNullOrBlank() -> "file:$localPath"
-            !remoteUrl.isNullOrBlank() -> "url:$remoteUrl"
-            else -> return null
-        }
-        memoryCache[key]?.let { return it }
+        val key = keyFor(localPath, remoteUrl) ?: return null
+        getMemoryCached(localPath, remoteUrl)?.let { return it }
 
         return withContext(Dispatchers.IO) {
             val bytes: ByteArray? = when {
@@ -344,38 +279,168 @@ object DesktopArtworkLoader {
                     val f = File(localPath)
                     if (f.isFile) f.readBytes() else null
                 }.getOrNull()
-                !remoteUrl.isNullOrBlank() -> loadRemoteWithDiskCache(remoteUrl)
+                !remoteUrl.isNullOrBlank() -> loadRemoteCoalesced(remoteUrl)
                 else -> null
             }
             if (bytes == null || bytes.isEmpty()) return@withContext null
             val bitmap = runCatching {
                 SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
             }.getOrNull() ?: return@withContext null
-            memoryCache[key] = bitmap
+            putMemoryCached(key, bitmap)
             bitmap
         }
     }
 
-    private fun loadRemoteWithDiskCache(url: String): ByteArray? {
+    /**
+     * Resolves a guaranteed `.jpg` or `.png` file on disk for Windows 11 SMTC and Toast notifications,
+     * transcoding WebP or other formats to PNG via Skia when needed.
+     */
+    suspend fun resolveNotificationCoverFile(localPath: String?, remoteUrl: String?): File? {
+        val key = keyFor(localPath, remoteUrl) ?: return null
+        val hash = sha1(key)
+        return withContext(Dispatchers.IO) {
+            diskCacheDir.mkdirs()
+            val existingJpg = File(diskCacheDir, "notify-$hash.jpg")
+            if (existingJpg.isFile && existingJpg.length() > 0L) return@withContext existingJpg
+            val existingPng = File(diskCacheDir, "notify-$hash.png")
+            if (existingPng.isFile && existingPng.length() > 0L) return@withContext existingPng
+
+            val bytes: ByteArray? = when {
+                !localPath.isNullOrBlank() -> runCatching {
+                    val f = File(localPath)
+                    if (f.isFile) f.readBytes() else null
+                }.getOrNull()
+                !remoteUrl.isNullOrBlank() -> loadRemoteCoalesced(remoteUrl)
+                else -> null
+            }
+            if (bytes == null || bytes.size < 8) return@withContext null
+
+            val isJpeg = (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xFF) == 0xD8
+            val isPng = (bytes[0].toInt() and 0xFF) == 0x89 &&
+                (bytes[1].toInt() and 0xFF) == 0x50 &&
+                (bytes[2].toInt() and 0xFF) == 0x4E &&
+                (bytes[3].toInt() and 0xFF) == 0x47
+
+            val target = when {
+                isJpeg -> {
+                    writeAtomic(existingJpg, bytes)
+                    existingJpg
+                }
+                isPng -> {
+                    writeAtomic(existingPng, bytes)
+                    existingPng
+                }
+                else -> {
+                    val pngBytes = runCatching {
+                        val skia = SkiaImage.makeFromEncoded(bytes)
+                        try {
+                            skia.encodeToData(EncodedImageFormat.PNG)?.bytes
+                        } finally {
+                            skia.close()
+                        }
+                    }.getOrNull() ?: return@withContext null
+                    writeAtomic(existingPng, pngBytes)
+                    existingPng
+                }
+            }
+            pruneNotificationCovers(keep = 10)
+            target.takeIf { it.isFile && it.length() > 0L }
+        }
+    }
+
+    private fun writeAtomic(target: File, data: ByteArray) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        runCatching {
+            tmp.writeBytes(data)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun pruneNotificationCovers(keep: Int) {
+        runCatching {
+            val notifyFiles = diskCacheDir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("notify-") && !it.name.endsWith(".tmp") }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+            notifyFiles.drop(keep).forEach { runCatching { it.delete() } }
+        }
+    }
+
+    private suspend fun loadRemoteCoalesced(url: String): ByteArray? {
         diskCacheDir.mkdirs()
         val cacheFile = File(diskCacheDir, "${sha1(url)}.img")
         if (cacheFile.isFile && cacheFile.length() > 0L) {
             return runCatching { cacheFile.readBytes() }.getOrNull()
         }
-        return runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val data = resp.body.bytes()
-                if (data.isNotEmpty()) {
-                    runCatching { cacheFile.writeBytes(data) }
+
+        inflightDownloads[url]?.let { return it.await() }
+        val deferred = CompletableDeferred<ByteArray?>()
+        val existing = inflightDownloads.putIfAbsent(url, deferred)
+        if (existing != null) return existing.await()
+
+        return try {
+            val data = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val body = resp.body.bytes()
+                    if (body.isNotEmpty()) {
+                        val tmp = File(diskCacheDir, "${cacheFile.name}.tmp")
+                        runCatching {
+                            tmp.writeBytes(body)
+                            if (cacheFile.exists()) cacheFile.delete()
+                            if (!tmp.renameTo(cacheFile)) {
+                                tmp.copyTo(cacheFile, overwrite = true)
+                                tmp.delete()
+                            }
+                        }
+                    }
+                    body
                 }
-                data
+            }.getOrNull()
+            deferred.complete(data)
+            data
+        } catch (t: Throwable) {
+            deferred.completeExceptionally(t)
+            throw t
+        } finally {
+            inflightDownloads.remove(url, deferred)
+        }
+    }
+
+    fun pruneDiskCache(maxBytes: Long = MAX_DISK_BYTES) {
+        runCatching {
+            val files = diskCacheDir.listFiles()?.filter { it.isFile }.orEmpty()
+            files.filter { it.name.endsWith(".tmp") }.forEach { runCatching { it.delete() } }
+            val imgs = files.filter { it.name.endsWith(".img") }.sortedBy { it.lastModified() }
+            var total = imgs.sumOf { it.length() }
+            for (file in imgs) {
+                if (total <= maxBytes) break
+                val sz = file.length()
+                if (file.delete()) total -= sz
             }
-        }.getOrNull()
+        }
+    }
+
+    fun diskCacheStats(): Pair<Int, Long> {
+        val imgs = diskCacheDir.listFiles()?.filter { it.isFile && it.name.endsWith(".img") }.orEmpty()
+        return imgs.size to imgs.sumOf { it.length() }
+    }
+
+    fun clearCache() {
+        synchronized(memLock) {
+            memoryCache.clear()
+            currentMemBytes = 0L
+        }
+        paletteCache.clear()
+        runCatching { diskCacheDir.listFiles()?.forEach { it.delete() } }
     }
 
     private fun sha1(value: String): String =
@@ -392,10 +457,14 @@ fun ArtworkThumbnail(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpotishitPalette.current
-    var bitmap by remember(artworkPath, artworkUrl) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(artworkPath, artworkUrl) {
+        mutableStateOf(DesktopArtworkLoader.getMemoryCached(artworkPath, artworkUrl))
+    }
 
     LaunchedEffect(artworkPath, artworkUrl) {
-        bitmap = DesktopArtworkLoader.load(artworkPath, artworkUrl)
+        if (bitmap == null) {
+            bitmap = DesktopArtworkLoader.load(artworkPath, artworkUrl)
+        }
     }
 
     val sizedModifier = if (size != null) modifier.size(size) else modifier
@@ -433,8 +502,7 @@ fun rememberArtworkColor(
 ): Color {
     var target by remember(artworkPath, artworkUrl, fallback) { mutableStateOf(fallback) }
     LaunchedEffect(artworkPath, artworkUrl, fallback) {
-        val extracted = DesktopArtworkLoader.extractDominantColor(artworkPath, artworkUrl)
-        target = extracted ?: fallback
+        target = DesktopArtworkLoader.extractDominantColor(artworkPath, artworkUrl) ?: fallback
     }
     val animated by animateColorAsState(
         targetValue = target,

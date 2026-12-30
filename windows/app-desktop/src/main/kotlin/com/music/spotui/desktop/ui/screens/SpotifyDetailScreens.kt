@@ -87,17 +87,17 @@ fun SpotifyPlaylistDetailScreen(
     val palette = LocalSpotishitPalette.current
     val authState by container.spotifyAuthState.collectAsState()
     val localPlaylists by container.libraryRepository.playlists.collectAsState()
-    var loading by remember(playlistId) { mutableStateOf(true) }
+    var data by remember(playlistId) { mutableStateOf(container.spotifyCatalog.peekPlaylistDetails(playlistId)) }
+    var loading by remember(playlistId) { mutableStateOf(data == null) }
     var error by remember(playlistId) { mutableStateOf<String?>(null) }
-    var data by remember(playlistId) { mutableStateOf<SpotifyCatalogService.SpotifyPlaylistDetails?>(null) }
     var showRenameDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(playlistId) {
-        loading = true
+        if (data == null) loading = true
         error = null
         container.spotifyCatalog.getPlaylistDetails(playlistId)
             .onSuccess { data = it }
-            .onFailure { error = it.message }
+            .onFailure { if (data == null) error = it.message }
         loading = false
     }
 
@@ -253,16 +253,16 @@ fun SpotifyPlaylistDetailScreen(
 fun SpotifyAlbumDetailScreen(albumId: String, container: AppContainer, onOpenArtist: (String) -> Unit) {
     val palette = LocalSpotishitPalette.current
     val localPlaylists by container.libraryRepository.playlists.collectAsState()
-    var loading by remember(albumId) { mutableStateOf(true) }
+    var data by remember(albumId) { mutableStateOf(container.spotifyCatalog.peekAlbumDetails(albumId)) }
+    var loading by remember(albumId) { mutableStateOf(data == null) }
     var error by remember(albumId) { mutableStateOf<String?>(null) }
-    var data by remember(albumId) { mutableStateOf<Pair<SpotifyAlbum, List<Track>>?>(null) }
 
     LaunchedEffect(albumId) {
-        loading = true
+        if (data == null) loading = true
         error = null
         container.spotifyCatalog.getAlbumDetails(albumId)
             .onSuccess { data = it }
-            .onFailure { error = it.message }
+            .onFailure { if (data == null) error = it.message }
         loading = false
     }
 
@@ -358,16 +358,16 @@ fun SpotifyAlbumDetailScreen(albumId: String, container: AppContainer, onOpenArt
 fun SpotifyArtistDetailScreen(artistId: String, container: AppContainer, onOpenAlbum: (String) -> Unit, onOpenArtist: (String) -> Unit) {
     val palette = LocalSpotishitPalette.current
     val localPlaylists by container.libraryRepository.playlists.collectAsState()
-    var loading by remember(artistId) { mutableStateOf(true) }
+    var overview by remember(artistId) { mutableStateOf(container.spotifyCatalog.peekArtistOverview(artistId)) }
+    var loading by remember(artistId) { mutableStateOf(overview == null) }
     var error by remember(artistId) { mutableStateOf<String?>(null) }
-    var overview by remember(artistId) { mutableStateOf<SpotifyArtistOverview?>(null) }
 
     LaunchedEffect(artistId) {
-        loading = true
+        if (overview == null) loading = true
         error = null
         container.spotifyCatalog.getArtistOverview(artistId)
             .onSuccess { overview = it }
-            .onFailure { error = it.message }
+            .onFailure { if (overview == null) error = it.message }
         loading = false
     }
 

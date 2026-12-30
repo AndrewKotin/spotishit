@@ -18,8 +18,8 @@ sponsored by any music streaming service.
     ```powershell
     winget install --id EclipseAdoptium.Temurin.21.JDK --exact
     ```
-- **Optional (recommended):** **FFmpeg** on `PATH` (or configured in *Settings → FFmpeg binary path*) to decode AAC/M4A/Opus/ALAC files and HTTP/HTTPS extension streams. WAV, MP3, FLAC, and OGG Vorbis play natively on the JVM without FFmpeg.
-- **Optional (for `.msi` / `.exe` packaging on Windows):** WiX Toolset 3.11+ (required by `jpackage`).
+- **Optional:** **FFmpeg** is now downloaded automatically on Windows into `%LOCALAPPDATA%\SpotishitDesktop\bin\ffmpeg.exe` if missing (or you can specify a custom path in *Settings → FFmpeg*). WAV, MP3, FLAC, and OGG Vorbis also play natively on the JVM.
+- **Optional (for `Spotishit-Setup-x64.exe` installer on Windows):** [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`ISCC.exe`). WiX Toolset 3.11+ is only needed for `packageMsi`.
 
 ---
 
@@ -63,9 +63,12 @@ Runs tests across:
 
 # Standalone distributable app image (no WiX required)
 .\gradlew.bat :app-desktop:createDistributable
+
+# Build Inno Setup Windows Installer (Spotishit-Setup-x64.exe)
+iscc /DMyAppVersion=1.1.0 installer\spotishit.iss
 ```
 
-Outputs are written to `windows/app-desktop/build/compose/binaries/main/`.
+Outputs are written to `windows/app-desktop/build/compose/binaries/main/` (and `build/installer/Spotishit-Setup-x64.exe`).
 
 ---
 
