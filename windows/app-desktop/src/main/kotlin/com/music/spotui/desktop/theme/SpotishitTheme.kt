@@ -11,6 +11,8 @@
 
 package com.music.spotui.desktop.theme
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -21,10 +23,16 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.desktop.domain.model.LookStyle
@@ -43,7 +51,137 @@ data class SpotishitPalette(
     val isDark: Boolean,
 )
 
+data class SpotishitStyleTokens(
+    val lookStyle: LookStyle,
+    val paneRadius: Dp,
+    val cardRadius: Dp,
+    val controlRadius: Dp,
+    val artworkRadius: Dp,
+    val cardPadding: Dp,
+    val isGlass: Boolean,
+    val retroBevel: Boolean = false,
+    val borderWidthDp: Dp = 1.dp,
+)
+
+fun styleTokensFor(look: LookStyle): SpotishitStyleTokens = when (look) {
+    LookStyle.CLASSIC -> SpotishitStyleTokens(
+        lookStyle = look,
+        paneRadius = 8.dp,
+        cardRadius = 10.dp,
+        controlRadius = 50.dp,
+        artworkRadius = 6.dp,
+        cardPadding = 20.dp,
+        isGlass = false,
+    )
+    LookStyle.ROUNDED -> SpotishitStyleTokens(
+        lookStyle = look,
+        paneRadius = 18.dp,
+        cardRadius = 20.dp,
+        controlRadius = 50.dp,
+        artworkRadius = 12.dp,
+        cardPadding = 22.dp,
+        isGlass = false,
+    )
+    LookStyle.LIQUID_GLASS -> SpotishitStyleTokens(
+        lookStyle = look,
+        paneRadius = 16.dp,
+        cardRadius = 18.dp,
+        controlRadius = 50.dp,
+        artworkRadius = 10.dp,
+        cardPadding = 20.dp,
+        isGlass = true,
+    )
+    LookStyle.COMPACT -> SpotishitStyleTokens(
+        lookStyle = look,
+        paneRadius = 6.dp,
+        cardRadius = 6.dp,
+        controlRadius = 8.dp,
+        artworkRadius = 4.dp,
+        cardPadding = 14.dp,
+        isGlass = false,
+    )
+    LookStyle.SHARP -> SpotishitStyleTokens(
+        lookStyle = look,
+        paneRadius = 2.dp,
+        cardRadius = 2.dp,
+        controlRadius = 3.dp,
+        artworkRadius = 0.dp,
+        cardPadding = 18.dp,
+        isGlass = false,
+    )
+}
+
 val LocalSpotishitPalette = staticCompositionLocalOf { spotifyDarkPalette() }
+val LocalSpotishitStyle = staticCompositionLocalOf { styleTokensFor(LookStyle.CLASSIC) }
+val LocalSpotishitSkin = staticCompositionLocalOf<LoadedSkin?> { null }
+
+private fun Modifier.drawRetroBevel(isDark: Boolean): Modifier = this.drawWithContent {
+    drawContent()
+    val stroke = 2f
+    val light = Color.White.copy(alpha = if (isDark) 0.28f else 0.90f)
+    val dark = Color.Black.copy(alpha = if (isDark) 0.70f else 0.55f)
+    drawLine(light, Offset(0f, stroke / 2f), Offset(size.width, stroke / 2f), strokeWidth = stroke)
+    drawLine(light, Offset(stroke / 2f, 0f), Offset(stroke / 2f, size.height), strokeWidth = stroke)
+    drawLine(dark, Offset(0f, size.height - stroke / 2f), Offset(size.width, size.height - stroke / 2f), strokeWidth = stroke)
+    drawLine(dark, Offset(size.width - stroke / 2f, 0f), Offset(size.width - stroke / 2f, size.height), strokeWidth = stroke)
+}
+
+fun Modifier.spotishitPaneSurface(
+    palette: SpotishitPalette,
+    style: SpotishitStyleTokens,
+    hasWallpaper: Boolean = false,
+): Modifier {
+    val shape = RoundedCornerShape(style.paneRadius)
+    val base = when {
+        style.isGlass -> {
+            val fill = palette.surface.copy(alpha = if (palette.isDark) 0.72f else 0.78f)
+            val borderBrush = if (palette.isDark) {
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f)))
+            } else {
+                Brush.verticalGradient(listOf(palette.outline.copy(alpha = 0.6f), palette.outline.copy(alpha = 0.35f)))
+            }
+            this.clip(shape).background(fill).border(style.borderWidthDp, borderBrush, shape)
+        }
+        hasWallpaper -> {
+            val fill = palette.surface.copy(alpha = 0.84f)
+            this.clip(shape).background(fill).border(style.borderWidthDp, palette.outline.copy(alpha = 0.65f), shape)
+        }
+        style.retroBevel -> {
+            this.clip(shape).background(palette.surface).drawRetroBevel(palette.isDark)
+        }
+        style.lookStyle == LookStyle.SHARP || style.borderWidthDp > 1.2.dp -> {
+            this.clip(shape).background(palette.surface).border(style.borderWidthDp, palette.outline.copy(alpha = if (style.borderWidthDp > 1.2.dp) 1f else 0.5f), shape)
+        }
+        else -> {
+            this.clip(shape).background(palette.surface)
+        }
+    }
+    return if (style.retroBevel && (style.isGlass || hasWallpaper)) base.drawRetroBevel(palette.isDark) else base
+}
+
+fun Modifier.spotishitCardSurface(
+    palette: SpotishitPalette,
+    style: SpotishitStyleTokens,
+): Modifier {
+    val shape = RoundedCornerShape(style.cardRadius)
+    return when {
+        style.isGlass -> {
+            val fill = palette.surfaceRaised.copy(alpha = if (palette.isDark) 0.56f else 0.72f)
+            val borderBrush = if (palette.isDark) {
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.05f)))
+            } else {
+                Brush.verticalGradient(listOf(palette.outline.copy(alpha = 0.55f), palette.outline.copy(alpha = 0.28f)))
+            }
+            this.clip(shape).background(fill).border(style.borderWidthDp, borderBrush, shape)
+        }
+        style.retroBevel -> {
+            this.clip(shape).background(palette.surfaceRaised).drawRetroBevel(palette.isDark)
+        }
+        else -> {
+            this.clip(shape).background(palette.surfaceRaised).border(style.borderWidthDp, palette.outline, shape)
+        }
+    }
+}
 
 /** Modern Spotify Desktop pure-black & #121212 dark palette with #1ED760 accent. */
 fun spotifyDarkPalette(accentOverride: Color? = null) = SpotishitPalette(
@@ -129,13 +267,7 @@ fun paletteFor(preset: ThemePreset, customAccentHex: String? = null): SpotishitP
     }
 }
 
-private fun parseHexColor(hex: String): Color? {
-    val clean = hex.trim().removePrefix("#")
-    if (clean.length != 6 && clean.length != 8) return null
-    val value = clean.toLongOrNull(16) ?: return null
-    val argb = if (clean.length == 6) (0xFF000000L or value) else value
-    return Color(argb.toInt())
-}
+private fun parseHexColor(hex: String): Color? = parseSkinHexColor(hex)
 
 private fun buildColorScheme(p: SpotishitPalette): ColorScheme = if (p.isDark) {
     darkColorScheme(
@@ -192,14 +324,14 @@ private fun shapesFor(look: LookStyle): Shapes {
     )
 }
 
-private val DesktopTypography = Typography(
-    headlineMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 24.sp, letterSpacing = (-0.4).sp),
-    titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 20.sp, letterSpacing = (-0.3).sp),
-    titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
-    bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 14.sp),
-    bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 13.sp),
-    labelMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 12.sp),
-    labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 11.sp),
+private fun typographyFor(family: FontFamily) = Typography(
+    headlineMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.Bold, fontSize = 24.sp, letterSpacing = (-0.4).sp),
+    titleLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.Bold, fontSize = 20.sp, letterSpacing = (-0.3).sp),
+    titleMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
+    bodyLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.Normal, fontSize = 14.sp),
+    bodyMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.Normal, fontSize = 13.sp),
+    labelMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = 12.sp),
+    labelSmall = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = 11.sp),
 )
 
 @Composable
@@ -207,14 +339,21 @@ fun SpotishitDesktopTheme(
     preset: ThemePreset,
     lookStyle: LookStyle,
     customAccentHex: String? = null,
+    activeSkin: LoadedSkin? = null,
     content: @Composable () -> Unit,
 ) {
-    val palette = paletteFor(preset, customAccentHex)
-    CompositionLocalProvider(LocalSpotishitPalette provides palette) {
+    val palette = activeSkin?.palette ?: paletteFor(preset, customAccentHex)
+    val styleTokens = activeSkin?.styleTokens ?: styleTokensFor(lookStyle)
+    val fontFamily = activeSkin?.fontFamily ?: FontFamily.SansSerif
+    CompositionLocalProvider(
+        LocalSpotishitPalette provides palette,
+        LocalSpotishitStyle provides styleTokens,
+        LocalSpotishitSkin provides activeSkin,
+    ) {
         MaterialTheme(
             colorScheme = buildColorScheme(palette),
-            shapes = shapesFor(lookStyle),
-            typography = DesktopTypography,
+            shapes = shapesFor(styleTokens.lookStyle),
+            typography = typographyFor(fontFamily),
             content = content,
         )
     }

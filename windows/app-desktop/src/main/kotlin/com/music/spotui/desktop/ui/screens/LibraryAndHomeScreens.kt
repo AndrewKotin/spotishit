@@ -44,6 +44,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
@@ -98,6 +100,8 @@ import com.music.spotui.desktop.state.DownloadTaskState
 import com.music.spotui.desktop.streaming.SpotifyCatalogService.Companion.bestUrl
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
 import com.music.spotui.desktop.ui.components.ArtworkThumbnail
+import com.music.spotui.desktop.ui.components.MyWaveBackdrop
+import com.music.spotui.desktop.ui.components.MyWaveHeroBanner
 import com.music.spotui.desktop.ui.components.SpotifyAddCircleButton
 import com.music.spotui.desktop.ui.components.SpotifyCard
 import com.music.spotui.desktop.ui.components.SpotifyPillChip
@@ -138,6 +142,7 @@ fun HomeScreen(
     onOpenPlaylist: (String) -> Unit,
     onOpenLocalPlaylist: (String) -> Unit,
     onOpenSectionAll: (title: String, items: List<SpotifyHomeFeedItem>) -> Unit = { _, _ -> },
+    onOpenFullscreen: () -> Unit = {},
 ) {
     val auth by container.spotifyAuthState.collectAsState()
     val feed by container.spotifyHomeFeed.collectAsState()
@@ -167,7 +172,15 @@ fun HomeScreen(
             gradientBg = Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFFC4EFD9))),
             onClick = onOpenLiked,
         )
-        spotifyPlaylists.take(7).forEach { pl ->
+        list += QuickTileData(
+            key = "playlist-of-day",
+            title = "Плейлист дня",
+            iconFallback = Icons.Default.AutoAwesome,
+            gradientBg = Brush.linearGradient(listOf(Color(0xFFE11D48), Color(0xFFF59E0B))),
+            onClick = { container.playPlaylistOfTheDay() },
+            onPlayClick = { container.playPlaylistOfTheDay() },
+        )
+        spotifyPlaylists.take(6).forEach { pl ->
             list += QuickTileData(
                 key = "sp-${pl.id}",
                 title = pl.name,
@@ -224,23 +237,25 @@ fun HomeScreen(
         list.take(8)
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(palette.surface)) {
-        // Dynamic Spotify ambient top gradient wash (follows hovered quick tile or current track artwork)
-        Box(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.surface)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        // Full-bleed living «Моя волна» backdrop extending behind filter chips and Quick Tiles
+        MyWaveBackdrop(
+            container = container,
+            surfaceColor = palette.surface,
+            hoverAccent = if (hoveredTileImageUrl != null) ambientColor else null,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(250.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(ambientColor, palette.surface)
-                    )
-                ),
+                .height(640.dp),
         )
 
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .fillMaxWidth()
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
@@ -279,6 +294,14 @@ fun HomeScreen(
                     }
                 }
             }
+
+            // Yandex Music-style «Моя волна» hero stage floating directly on the full-bleed backdrop
+            MyWaveHeroBanner(
+                container = container,
+                onOpenArtist = onOpenArtist,
+                onOpenFullscreen = onOpenFullscreen,
+                embeddedInBackdrop = true,
+            )
 
             // Quick-Access Tiles Grid (2 cols on narrow, 4 cols on wide)
             if (quickTiles.isNotEmpty() && (auth.isSignedIn || tracks.isNotEmpty() || playlists.isNotEmpty())) {
@@ -429,6 +452,13 @@ fun HomeScreen(
                                         contextMenuItems = listOf(
                                             "Открыть" to { onOpenAlbum(item.id) },
                                             "Воспроизвести" to { container.playSpotifyAlbum(item.id, item.name) },
+                                            "Моя волна" to {
+                                                container.startWaveForAlbum(
+                                                    item.id,
+                                                    item.name,
+                                                    item.artists.joinToString(", ") { it.name },
+                                                )
+                                            },
                                         ),
                                     )
                                     is SpotifyHomeFeedItem.Artist -> SpotifyCard(
@@ -439,6 +469,7 @@ fun HomeScreen(
                                         onClick = { onOpenArtist(item.id) },
                                         contextMenuItems = listOf(
                                             "Открыть страницу исполнителя" to { onOpenArtist(item.id) },
+                                            "Моя волна" to { container.startWaveForArtist(item.id, item.name) },
                                         ),
                                     )
                                     else -> Unit
@@ -514,13 +545,18 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     container: AppContainer,
     initialFilter: LibraryFilter = LibraryFilter.ALL,
+    initialTab: Int? = null,
     title: String = "Моя медиатека",
     onOpenAlbum: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
+    onOpenPlaylist: (String) -> Unit = {},
+    onOpenLocalPlaylist: (String) -> Unit = {},
+    onCreatePlaylist: () -> Unit = {},
 ) {
     val auth by container.spotifyAuthState.collectAsState()
     val localTracks by container.libraryRepository.tracks.collectAsState()
@@ -531,14 +567,16 @@ fun LibraryScreen(
     val loadingMoreLiked by container.loadingMoreLiked.collectAsState()
     val spotifyAlbums by container.spotifyAlbums.collectAsState()
     val spotifyArtists by container.spotifyArtists.collectAsState()
+    val spotifyPlaylists by container.spotifyPlaylists.collectAsState()
     val playlists by container.libraryRepository.playlists.collectAsState()
     val palette = LocalSpotishitPalette.current
 
     var query by remember { mutableStateOf("") }
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
-    var libTab by remember(initialFilter, auth.isSignedIn) {
+    var libTab by remember(initialFilter, initialTab, auth.isSignedIn) {
         mutableStateOf(
             when {
+                initialTab != null -> initialTab
                 initialFilter == LibraryFilter.LIKED && auth.isSignedIn && spotifyLiked.isNotEmpty() -> 1
                 else -> 0
             }
@@ -565,6 +603,14 @@ fun LibraryScreen(
                 t.album.contains(q, ignoreCase = true)
             matchesFilter && matchesQuery
         }
+    }
+
+    val totalPlaylistsCount = spotifyPlaylists.size + playlists.size
+    val subtitleText = when (libTab) {
+        2 -> "${spotifyAlbums.size} альб."
+        3 -> "${spotifyArtists.size} исп."
+        5 -> "$totalPlaylistsCount плейлист."
+        else -> "${filtered.size} трек."
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -604,7 +650,7 @@ fun LibraryScreen(
                         color = Color.White,
                     )
                     Text(title, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                    Text("${filtered.size} трек.", fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f))
+                    Text(subtitleText, fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f))
                 }
             }
             if ((libTab == 0 || libTab == 1 || libTab == 4) && filtered.isNotEmpty()) {
@@ -612,6 +658,12 @@ fun LibraryScreen(
                     isPlaying = false,
                     size = 52.dp,
                     onClick = { container.playFromList(filtered, 0, contextTitle = title) },
+                )
+            } else if (libTab == 5) {
+                SpotifyPrimaryPillButton(
+                    text = "Создать плейлист",
+                    icon = Icons.Default.Add,
+                    onClick = onCreatePlaylist,
                 )
             }
         }
@@ -621,7 +673,10 @@ fun LibraryScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Source pills
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 SpotifyPillChip(label = "Локальные (${localTracks.size})", selected = libTab == 0, onClick = { libTab = 0 })
                 SpotifyPillChip(label = "Загрузки (${downloads.size})", selected = libTab == 4, onClick = { libTab = 4 })
                 if (auth.isSignedIn) {
@@ -632,19 +687,39 @@ fun LibraryScreen(
                     SpotifyPillChip(label = "Альбомы (${spotifyAlbums.size})", selected = libTab == 2, onClick = { libTab = 2 })
                     SpotifyPillChip(label = "Исполнители (${spotifyArtists.size})", selected = libTab == 3, onClick = { libTab = 3 })
                 }
+                SpotifyPillChip(label = "Плейлисты ($totalPlaylistsCount)", selected = libTab == 5, onClick = { libTab = 5 })
             }
 
             when (libTab) {
                 2 -> {
-                    LazyColumn(modifier = Modifier.weight(1f)) {
-                        item {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(spotifyAlbums, key = { it.id }) { album ->
+                    if (spotifyAlbums.isEmpty()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text("Сохранённых альбомов пока нет.", color = palette.textSecondary, fontSize = 14.sp)
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                spotifyAlbums.forEach { album ->
                                     SpotifyCard(
                                         title = album.name,
                                         subtitle = album.artists.joinToString(", ") { it.name },
                                         imageUrl = album.images.bestUrl(),
                                         onClick = { onOpenAlbum(album.id) },
+                                        contextMenuItems = listOf(
+                                            "Открыть" to { onOpenAlbum(album.id) },
+                                            "Моя волна" to {
+                                                container.startWaveForAlbum(
+                                                    album.id,
+                                                    album.name,
+                                                    album.artists.joinToString(", ") { it.name },
+                                                )
+                                            },
+                                        ),
                                     )
                                 }
                             }
@@ -652,16 +727,72 @@ fun LibraryScreen(
                     }
                 }
                 3 -> {
-                    LazyColumn(modifier = Modifier.weight(1f)) {
-                        item {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(spotifyArtists, key = { it.id }) { artist ->
+                    if (spotifyArtists.isEmpty()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text("Подписок на исполнителей пока нет.", color = palette.textSecondary, fontSize = 14.sp)
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                spotifyArtists.forEach { artist ->
                                     SpotifyCard(
                                         title = artist.name,
                                         subtitle = "Исполнитель",
                                         imageUrl = artist.images.bestUrl(),
                                         circular = true,
                                         onClick = { onOpenArtist(artist.id) },
+                                        contextMenuItems = listOf(
+                                            "Открыть страницу исполнителя" to { onOpenArtist(artist.id) },
+                                            "Моя волна" to { container.startWaveForArtist(artist.id, artist.name) },
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                5 -> {
+                    if (spotifyPlaylists.isEmpty() && playlists.isEmpty()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text("Плейлистов пока нет.", color = palette.textSecondary, fontSize = 14.sp)
+                                SpotifyPrimaryPillButton(
+                                    text = "Создать плейлист",
+                                    icon = Icons.Default.Add,
+                                    onClick = onCreatePlaylist,
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                spotifyPlaylists.forEach { pl ->
+                                    SpotifyCard(
+                                        title = pl.name,
+                                        subtitle = "Spotify · ${pl.owner?.displayName ?: auth.user?.displayName ?: "Плейлист"}",
+                                        imageUrl = pl.images.bestUrl(),
+                                        onClick = { onOpenPlaylist(pl.id) },
+                                    )
+                                }
+                                playlists.forEach { pl ->
+                                    SpotifyCard(
+                                        title = pl.name,
+                                        subtitle = "Локальный · ${pl.trackIds.size} трек.",
+                                        imageUrl = null,
+                                        onClick = { onOpenLocalPlaylist(pl.id) },
                                     )
                                 }
                             }
@@ -766,6 +897,11 @@ fun PlaylistDetailScreen(
                         isPlaying = false,
                         size = 52.dp,
                         onClick = { container.playFromList(resolvedTracks, 0, contextTitle = playlist.name) },
+                    )
+                    SpotifyPillChip(
+                        label = "Похожие",
+                        selected = false,
+                        onClick = { container.startWaveForPlaylist(playlist.name, resolvedTracks) },
                     )
                 }
                 IconButton(
@@ -899,6 +1035,13 @@ fun HomeSectionGridScreen(
                         contextMenuItems = listOf(
                             "Открыть" to { onOpenAlbum(item.id) },
                             "Воспроизвести" to { container.playSpotifyAlbum(item.id, item.name) },
+                            "Моя волна" to {
+                                container.startWaveForAlbum(
+                                    item.id,
+                                    item.name,
+                                    item.artists.joinToString(", ") { it.name },
+                                )
+                            },
                         ),
                     )
                     is SpotifyHomeFeedItem.Artist -> SpotifyCard(
@@ -909,6 +1052,7 @@ fun HomeSectionGridScreen(
                         onClick = { onOpenArtist(item.id) },
                         contextMenuItems = listOf(
                             "Открыть страницу исполнителя" to { onOpenArtist(item.id) },
+                            "Моя волна" to { container.startWaveForArtist(item.id, item.name) },
                         ),
                     )
                     else -> Unit
@@ -1046,9 +1190,9 @@ fun TrackTable(
                             modifier = Modifier.weight(1f),
                         )
 
-                        // Download status / Like (+)
+                        // Download status / Wave / Like (+)
                         Row(
-                            modifier = Modifier.width(68.dp),
+                            modifier = Modifier.width(96.dp),
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1056,7 +1200,7 @@ fun TrackTable(
                             val dlState = dlStates[track.id]
                             if (dlState is DownloadTaskState.Downloading || dlState is DownloadTaskState.Queued) {
                                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(6.dp))
                             } else if (isDownloaded) {
                                 Icon(
                                     imageVector = Icons.Default.DownloadDone,
@@ -1064,7 +1208,22 @@ fun TrackTable(
                                     tint = palette.accent,
                                     modifier = Modifier.size(16.dp),
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(6.dp))
+                            }
+
+                            if (hovered) {
+                                IconButton(
+                                    onClick = { container.startWaveForTrack(track) },
+                                    modifier = Modifier.size(26.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoFixHigh,
+                                        contentDescription = "Моя волна по треку",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(2.dp))
                             }
 
                             if (hovered || isLiked) {
@@ -1140,16 +1299,14 @@ fun TrackTable(
                                 menuOpen = false
                             },
                         )
-                        if (!track.spotifyTrackId.isNullOrBlank()) {
-                            DropdownMenuItem(
-                                text = { Text("Запустить радио по треку", color = palette.textPrimary) },
-                                leadingIcon = { Icon(Icons.Default.Radio, null, tint = palette.textPrimary) },
-                                onClick = {
-                                    container.startSongRadio(track)
-                                    menuOpen = false
-                                },
-                            )
-                        }
+                        DropdownMenuItem(
+                            text = { Text("Моя волна по треку", color = palette.textPrimary) },
+                            leadingIcon = { Icon(Icons.Default.AutoFixHigh, null, tint = palette.accent) },
+                            onClick = {
+                                container.startWaveForTrack(track)
+                                menuOpen = false
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("Поделиться ссылкой", color = palette.textPrimary) },
                             leadingIcon = { Icon(Icons.Default.Share, null, tint = palette.textPrimary) },

@@ -31,6 +31,8 @@ class MdxSeparator(modelPath: String, threads: Int) : Closeable {
         OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(threads.coerceIn(1, 6))
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setMemoryPatternOptimization(true)
+            setCPUArenaAllocator(true)
         },
     )
     private val inputName = session.inputNames.first()

@@ -189,16 +189,23 @@ class DesktopExtensionHost(
 
     fun logsFor(extensionId: String): List<String> = engines[extensionId]?.recentLogs().orEmpty()
 
-    /** Dispatches audio stream resolution across enabled `audio.source` extensions in priority order. */
+    /** Dispatches audio stream resolution across enabled `audio.source` and `download.source` extensions in priority order. */
     override suspend fun resolveStream(track: Track, quality: AudioQualityTier): ResolvedStream? =
         withContext(Dispatchers.IO) {
-            val candidates = _extensions.value.filter { it.enabled && it.manifest.hasAction("audio.source") }
+            val candidates = _extensions.value.filter {
+                it.enabled && (it.manifest.hasAction("audio.source") || it.manifest.hasAction("download.source"))
+            }
             val trackPayload = trackToPayload(track, quality)
 
             for (ext in candidates) {
                 val engine = engines[ext.manifest.id] ?: continue
-                if (!engine.hasHook("audio-source")) continue
-                val result = engine.callHook("audio-source", trackPayload, timeoutMs = 6_000L) as? Map<*, *> ?: continue
+                val hookName = when {
+                    engine.hasHook("audio-source") -> "audio-source"
+                    engine.hasHook("download-source") -> "download-source"
+                    else -> continue
+                }
+                val rawResult = engine.callHook(hookName, trackPayload, timeoutMs = 6_000L)
+                val result = extractStreamCandidate(rawResult) ?: continue
                 val url = result["url"]?.toString()?.takeIf { it.isNotBlank() } ?: continue
                 val rawHeaders = result["headers"] as? Map<*, *>
                 val headers = rawHeaders?.entries
@@ -217,6 +224,23 @@ class DesktopExtensionHost(
             }
             null
         }
+
+    private fun extractStreamCandidate(raw: Any?): Map<*, *>? = when (raw) {
+        is Map<*, *> -> {
+            if (!raw["url"]?.toString().isNullOrBlank()) {
+                raw
+            } else {
+                (raw["files"] as? List<*>)
+                    ?.firstNotNullOfOrNull { item ->
+                        (item as? Map<*, *>)?.takeIf { !it["url"]?.toString().isNullOrBlank() }
+                    }
+            }
+        }
+        is List<*> -> raw.firstNotNullOfOrNull { item ->
+            (item as? Map<*, *>)?.takeIf { !it["url"]?.toString().isNullOrBlank() }
+        }
+        else -> null
+    }
 
     /** Dispatches lyrics queries across enabled `lyrics.provide` extensions in priority order. */
     override suspend fun fetchLyrics(track: Track): Pair<String, String>? = withContext(Dispatchers.IO) {
@@ -250,9 +274,12 @@ class DesktopExtensionHost(
         "artists" to listOf(track.artist),
         "album" to track.album,
         "durationMs" to track.durationMs,
+        "duration" to (track.durationMs / 1000L),
         "isrc" to track.isrc,
         "spotifyTrackId" to track.spotifyTrackId,
+        "spotifyId" to track.spotifyTrackId,
         "quality" to quality.wireValue,
+        "tier" to quality.wireValue,
     )
 
     private fun extractZipSafely(zipFile: File, destDir: File) {

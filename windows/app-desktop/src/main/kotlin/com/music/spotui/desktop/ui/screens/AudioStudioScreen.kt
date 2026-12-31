@@ -60,6 +60,8 @@ import com.music.spotui.desktop.domain.model.LoudnessMode
 import com.music.spotui.desktop.domain.model.LoudnessTarget
 import com.music.spotui.desktop.state.AppContainer
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
+import com.music.spotui.desktop.theme.LocalSpotishitStyle
+import com.music.spotui.desktop.theme.spotishitCardSurface
 import com.music.spotui.desktop.ui.components.SpotifyPillChip
 import com.music.spotui.desktop.ui.components.SpotifySlimSlider
 import kotlin.math.pow
@@ -717,13 +719,12 @@ fun StudioCard(
     content: @Composable () -> Unit,
 ) {
     val palette = LocalSpotishitPalette.current
+    val style = LocalSpotishitStyle.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(palette.surfaceRaised)
-            .border(1.dp, palette.outline, RoundedCornerShape(8.dp))
-            .padding(20.dp),
+            .spotishitCardSurface(palette, style)
+            .padding(style.cardPadding),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

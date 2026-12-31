@@ -411,7 +411,7 @@ internal class KaraokeStems(
 
     companion object {
         private const val READ_FRAMES = 2_048
-        const val AHEAD = 5
+        const val AHEAD = 3
         const val BEHIND = 1
         const val ALIGN_RADIUS = 110_250L
         private const val DECIMATE = 8

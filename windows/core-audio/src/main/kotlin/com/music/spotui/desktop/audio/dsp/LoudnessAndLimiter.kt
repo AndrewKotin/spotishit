@@ -21,6 +21,7 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -359,61 +360,166 @@ class SoundPipeline(sampleRateHz: Int = 44_100, channels: Int = 2) {
 }
 
 /**
- * Lightweight 24-band real-time spectrum analyzer using logarithmically spaced Goertzel bins
- * for the Now Playing beat visualizer. Zero allocations during audio processing.
+ * Lightweight 24-band real-time spectrum analyzer using a 1024-point Hann-windowed radix-2 FFT,
+ * log-spaced frequency bands (45 Hz..15.5 kHz), perceptual dB scaling, and pink-noise tilt
+ * compensation for the Now Playing beat visualizer. Zero allocations during [pushSamples].
  */
 class BeatSpectrumAnalyzer(
     val bandCount: Int = 24,
     sampleRateHz: Int = 44_100,
 ) {
-    private val coeffs = FloatArray(bandCount)
+    private val ring = FloatArray(FFT_SIZE)
+    private var ringWritePos = 0
+    private val hannWindow = FloatArray(FFT_SIZE)
+    private val bitReverse = IntArray(FFT_SIZE)
+    private val cosTable = FloatArray(FFT_SIZE / 2)
+    private val sinTable = FloatArray(FFT_SIZE / 2)
+    private val fftRe = FloatArray(FFT_SIZE)
+    private val fftIm = FloatArray(FFT_SIZE)
+    private val bandLo = IntArray(bandCount)
+    private val bandHi = IntArray(bandCount)
     private val smoothed = FloatArray(bandCount)
-    private val monoScratch = FloatArray(512)
 
     init {
+        val logN = 10 // 2^10 = 1024
+        for (i in 0 until FFT_SIZE) {
+            hannWindow[i] = (0.5 * (1.0 - cos(2.0 * PI * i / (FFT_SIZE - 1)))).toFloat()
+            var rev = 0
+            var x = i
+            for (b in 0 until logN) {
+                rev = (rev shl 1) or (x and 1)
+                x = x ushr 1
+            }
+            bitReverse[i] = rev
+        }
+        for (k in 0 until FFT_SIZE / 2) {
+            val angle = -2.0 * PI * k / FFT_SIZE
+            cosTable[k] = cos(angle).toFloat()
+            sinTable[k] = sin(angle).toFloat()
+        }
+
         val minFreq = 45.0
-        val maxFreq = 14_000.0
-        for (i in 0 until bandCount) {
-            val ratio = i.toDouble() / (bandCount - 1).coerceAtLeast(1)
-            val freq = minFreq * (maxFreq / minFreq).pow(ratio)
-            val omega = 2.0 * PI * freq / sampleRateHz
-            coeffs[i] = (2.0 * cos(omega)).toFloat()
+        val maxFreq = min(15_500.0, sampleRateHz * 0.45)
+        val binHz = sampleRateHz.toDouble() / FFT_SIZE
+        val maxBin = FFT_SIZE / 2 - 1
+        for (b in 0 until bandCount) {
+            val fLo = minFreq * (maxFreq / minFreq).pow(b.toDouble() / bandCount.coerceAtLeast(1))
+            val fHi = minFreq * (maxFreq / minFreq).pow((b + 1).toDouble() / bandCount.coerceAtLeast(1))
+            val lo = (fLo / binHz).toInt().coerceIn(1, maxBin)
+            val hi = max(lo, (fHi / binHz).toInt().coerceIn(1, maxBin))
+            bandLo[b] = lo
+            bandHi[b] = hi
         }
     }
 
-    /** Feeds interleaved stereo frames and returns a fresh snapshot of normalized [0..1] bar heights. */
-    fun analyze(interleaved: FloatArray, frameCount: Int, channels: Int): FloatArray {
-        val n = min(frameCount, monoScratch.size)
-        if (n <= 0) return smoothed.copyOf()
-        for (i in 0 until n) {
-            monoScratch[i] = if (channels >= 2) {
-                (interleaved[i * 2] + interleaved[i * 2 + 1]) * 0.5f
+    /** Appends interleaved audio frames to the contiguous circular mono buffer (zero allocations). */
+    fun pushSamples(
+        interleaved: FloatArray,
+        frameCount: Int,
+        channels: Int,
+        gainCompensation: Float = 1f,
+    ) {
+        if (frameCount <= 0) return
+        val stride = channels.coerceAtLeast(1)
+        var pos = ringWritePos
+        for (i in 0 until frameCount) {
+            val mono = if (stride >= 2) {
+                (interleaved[i * stride] + interleaved[i * stride + 1]) * 0.5f
             } else {
                 interleaved[i]
             }
+            ring[pos] = mono * gainCompensation
+            pos = (pos + 1) and (FFT_SIZE - 1)
         }
-        val out = FloatArray(bandCount)
-        val norm = 1f / (n * 0.35f)
-        for (b in 0 until bandCount) {
-            val coeff = coeffs[b]
-            var s1 = 0f
-            var s2 = 0f
-            for (i in 0 until n) {
-                val s0 = monoScratch[i] + coeff * s1 - s2
-                s2 = s1
-                s1 = s0
+        ringWritePos = pos
+    }
+
+    /** Runs the 1024-point Hann-windowed FFT and returns normalized [0..1] smoothed bar heights. */
+    fun computeBars(): FloatArray {
+        var readPos = ringWritePos
+        for (i in 0 until FFT_SIZE) {
+            val j = bitReverse[i]
+            fftRe[j] = ring[readPos] * hannWindow[i]
+            fftIm[j] = 0f
+            readPos = (readPos + 1) and (FFT_SIZE - 1)
+        }
+
+        var size = 2
+        while (size <= FFT_SIZE) {
+            val half = size ushr 1
+            val step = FFT_SIZE / size
+            var start = 0
+            while (start < FFT_SIZE) {
+                var k = 0
+                for (i in 0 until half) {
+                    val twiddleIdx = k * step
+                    val wr = cosTable[twiddleIdx]
+                    val wi = sinTable[twiddleIdx]
+                    val evenIdx = start + i
+                    val oddIdx = evenIdx + half
+                    val or = fftRe[oddIdx]
+                    val oi = fftIm[oddIdx]
+                    val tr = wr * or - wi * oi
+                    val ti = wr * oi + wi * or
+                    fftRe[oddIdx] = fftRe[evenIdx] - tr
+                    fftIm[oddIdx] = fftIm[evenIdx] - ti
+                    fftRe[evenIdx] += tr
+                    fftIm[evenIdx] += ti
+                    k++
+                }
+                start += size
             }
-            val power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).coerceAtLeast(0f)
-            val mag = (sqrt(power) * norm).coerceIn(0f, 1f)
+            size = size shl 1
+        }
+
+        val out = FloatArray(bandCount)
+        val normDenom = FFT_SIZE * 0.25f
+        val tiltDenom = (bandCount - 1).coerceAtLeast(1).toFloat()
+        for (b in 0 until bandCount) {
+            val lo = bandLo[b]
+            val hi = bandHi[b]
+            var sumPower = 0f
+            for (bin in lo..hi) {
+                val re = fftRe[bin]
+                val im = fftIm[bin]
+                sumPower += re * re + im * im
+            }
+            val count = (hi - lo + 1).coerceAtLeast(1)
+            val rms = sqrt(sumPower / count) / normDenom
+            val db = 20f * log10(rms + 1e-6f)
+            val tiltDb = (b.toFloat() / tiltDenom) * 14f
+            val normalized = ((db + tiltDb - MIN_DB) / (MAX_DB - MIN_DB)).coerceIn(0f, 1f)
+            val target = normalized.pow(1.15f)
             val prev = smoothed[b]
-            val next = if (mag > prev) prev + (mag - prev) * 0.55f else prev * 0.84f
+            val next = if (target > prev) prev + (target - prev) * ATTACK else prev * DECAY
             smoothed[b] = next
             out[b] = next
         }
         return out
     }
 
+    /** Convenience wrapper for tests and one-shot calls. */
+    fun analyze(
+        interleaved: FloatArray,
+        frameCount: Int,
+        channels: Int,
+        gainCompensation: Float = 1f,
+    ): FloatArray {
+        pushSamples(interleaved, frameCount, channels, gainCompensation)
+        return computeBars()
+    }
+
     fun reset() {
         smoothed.fill(0f)
+        ring.fill(0f)
+        ringWritePos = 0
+    }
+
+    companion object {
+        const val FFT_SIZE = 1024
+        private const val MIN_DB = -54f
+        private const val MAX_DB = -6f
+        private const val ATTACK = 0.68f
+        private const val DECAY = 0.84f
     }
 }

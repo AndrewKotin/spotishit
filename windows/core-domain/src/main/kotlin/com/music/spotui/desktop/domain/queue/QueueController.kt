@@ -85,6 +85,21 @@ class QueueController(
         }
     }
 
+    /**
+     * Appends non-duplicate tracks to the tail of the active context queue without
+     * disturbing [currentIndex] or [manualUpNext]. Used for infinite «Моя волна» replenishment.
+     */
+    fun appendToContextQueue(tracks: List<Track>): Int = synchronized(lock) {
+        if (tracks.isEmpty()) return 0
+        val cur = _state.value
+        val existingIds = cur.items.mapTo(HashSet()) { it.track.id }
+        val toAdd = tracks.filter { existingIds.add(it.id) }.map { QueueEntry(uid = newUid(), track = it) }
+        if (toAdd.isEmpty()) return 0
+        unshuffledItems = unshuffledItems + toAdd
+        _state.value = cur.copy(items = cur.items + toAdd)
+        toAdd.size
+    }
+
     fun jumpTo(index: Int): Track? = synchronized(lock) {
         val cur = _state.value
         if (index !in cur.items.indices) return null

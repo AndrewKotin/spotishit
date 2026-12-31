@@ -32,8 +32,11 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.music.spotui.desktop.domain.net.DesktopProxyManager
+import com.music.spotui.desktop.domain.net.SystemProxySnapshot
 import com.music.spotui.desktop.platform.windows.WindowsDesktopPlatform
 import com.music.spotui.desktop.state.AppContainer
+import com.music.spotui.desktop.state.SingleInstanceGuard
 import com.music.spotui.desktop.theme.SpotishitDesktopTheme
 import com.music.spotui.desktop.theme.paletteFor
 import com.music.spotui.desktop.ui.components.LocalTextInputFocusGuard
@@ -49,7 +52,9 @@ import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.SwingUtilities
+import kotlin.system.exitProcess
 
 private fun buildSpotishitAppIcon(): BitmapPainter {
     val size = 64
@@ -76,13 +81,32 @@ fun main(args: Array<String>) {
         .map(::File)
         .filter { it.isFile }
 
+    val appDataDir = AppContainer.defaultAppDataDir()
+
+    // Install Windows system proxy selector BEFORE any HTTP client or window initializes
+    if (WindowsDesktopPlatform.isWindowsOs()) {
+        DesktopProxyManager.systemProxyReader = {
+            WindowsDesktopPlatform.readWindowsSystemProxy()?.let { (enabled, server, override) ->
+                SystemProxySnapshot(enabled = enabled, proxyServer = server, proxyOverride = override)
+            }
+        }
+    }
+    DesktopProxyManager.installAsJvmDefault()
+
     // Register explicit Windows AppUserModelID BEFORE creating any AWT/Compose window
     if (WindowsDesktopPlatform.isWindowsOs()) {
-        WindowsDesktopPlatform.prepareProcessIdentityStatic(AppContainer.defaultAppDataDir())
+        WindowsDesktopPlatform.prepareProcessIdentityStatic(appDataDir)
+    }
+
+    // Ensure only one Spotishit instance runs at a time so tray icons never multiply
+    val instanceGuard = SingleInstanceGuard(appDataDir)
+    if (!instanceGuard.tryAcquireOrNotify(externalFiles)) {
+        exitProcess(0)
     }
 
     application {
-        val container = remember { AppContainer() }
+        val container = remember { AppContainer(appDataDir) }
+        val exiting = remember { AtomicBoolean(false) }
         val settings by container.settingsRepository.settings.collectAsState()
         var windowVisible by remember { mutableStateOf(!startMinimized) }
         var mainAwtWindow by remember { mutableStateOf<Frame?>(null) }
@@ -104,12 +128,29 @@ fun main(args: Array<String>) {
         }
 
         fun shutdownAndExit() {
+            if (!exiting.compareAndSet(false, true)) return
             trayPopupVisible = false
-            container.close()
+            windowVisible = false
+            runCatching { container.close() }
+            runCatching { instanceGuard.close() }
+            // Fail-safe so stray non-daemon OkHttp/AWT threads can never leave ghost tray processes
+            Thread({
+                runCatching { Thread.sleep(1_200L) }
+                exitProcess(0)
+            }, "spotishit-exit-watchdog").apply {
+                isDaemon = true
+                start()
+            }
             exitApplication()
         }
 
         LaunchedEffect(Unit) {
+            instanceGuard.setActivationHandler { files ->
+                showAndFocusMainWindow()
+                if (files.isNotEmpty()) {
+                    container.openExternalAudioFiles(files)
+                }
+            }
             container.bindPlatform(
                 onShowWindow = { showAndFocusMainWindow() },
                 onExit = { shutdownAndExit() },
@@ -197,7 +238,11 @@ fun main(args: Array<String>) {
         ) {
             mainAwtWindow = window
             window.minimumSize = Dimension(980, 640)
-            val palette = paletteFor(settings.themePreset, settings.customAccentHex)
+            val skins by container.skinManager.skins.collectAsState()
+            val activeSkin = remember(settings.activeSkinId, skins) {
+                container.skinManager.findSkin(settings.activeSkinId)
+            }
+            val palette = activeSkin?.palette ?: paletteFor(settings.themePreset, settings.customAccentHex)
             LaunchedEffect(palette.isDark) {
                 container.platform.applyNativeWindowChrome(window, darkMode = palette.isDark)
             }
@@ -206,6 +251,7 @@ fun main(args: Array<String>) {
                 preset = settings.themePreset,
                 lookStyle = settings.lookStyle,
                 customAccentHex = settings.customAccentHex,
+                activeSkin = activeSkin,
             ) {
                 CompositionLocalProvider(LocalTextInputFocusGuard provides textInputFocusGuard) {
                     DesktopShell(container = container, keyboardCommands = keyCommands)
@@ -214,10 +260,15 @@ fun main(args: Array<String>) {
         }
 
         if (trayPopupEverOpened) {
+            val skins by container.skinManager.skins.collectAsState()
+            val activeSkin = remember(settings.activeSkinId, skins) {
+                container.skinManager.findSkin(settings.activeSkinId)
+            }
             SpotishitDesktopTheme(
                 preset = settings.themePreset,
                 lookStyle = settings.lookStyle,
                 customAccentHex = settings.customAccentHex,
+                activeSkin = activeSkin,
             ) {
                 TrayMiniPlayerWindow(
                     visible = trayPopupVisible,

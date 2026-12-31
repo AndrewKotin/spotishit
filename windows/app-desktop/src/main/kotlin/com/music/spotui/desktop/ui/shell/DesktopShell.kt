@@ -11,8 +11,18 @@
 
 package com.music.spotui.desktop.ui.shell
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.TooltipPlacement
 import androidx.compose.foundation.background
@@ -35,7 +45,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,29 +52,33 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
@@ -84,6 +97,9 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -103,6 +119,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -111,8 +128,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -132,9 +154,14 @@ import com.music.spotui.desktop.domain.model.RepeatMode
 import com.music.spotui.desktop.state.AppContainer
 import com.music.spotui.desktop.state.FfmpegStatus
 import com.music.spotui.desktop.state.UpdateCheckState
+import com.music.spotui.desktop.state.VideoStatus
 import com.music.spotui.desktop.streaming.SpotifyAuthState
 import com.music.spotui.desktop.streaming.SpotifyCatalogService.Companion.bestUrl
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
+import com.music.spotui.desktop.theme.LocalSpotishitSkin
+import com.music.spotui.desktop.theme.LocalSpotishitStyle
+import com.music.spotui.desktop.theme.rememberSkinBitmap
+import com.music.spotui.desktop.theme.spotishitPaneSurface
 import com.music.spotui.desktop.ui.components.AdaptiveMeshBackdrop
 import com.music.spotui.desktop.ui.components.ArtworkThumbnail
 import com.music.spotui.desktop.ui.components.KaraokeControlBar
@@ -152,6 +179,8 @@ import com.music.spotui.desktop.ui.screens.AudiobooksScreen
 import com.music.spotui.desktop.ui.screens.CreatePlaylistDialog
 import com.music.spotui.desktop.ui.screens.DiscoverReelsScreen
 import com.music.spotui.desktop.ui.screens.ExtensionsScreen
+import com.music.spotui.desktop.ui.screens.GoogleDriveScreen
+import com.music.spotui.desktop.ui.screens.StreamingServicesScreen
 import com.music.spotui.desktop.ui.screens.HomeScreen
 import com.music.spotui.desktop.ui.screens.HomeSectionGridScreen
 import com.music.spotui.desktop.ui.screens.LibraryFilter
@@ -193,6 +222,9 @@ sealed interface NavDestination {
     data object Home : NavDestination
     data object Search : NavDestination
     data object Library : NavDestination
+    data object LibraryAlbums : NavDestination
+    data object LibraryArtists : NavDestination
+    data object LibraryPlaylists : NavDestination
     data object Liked : NavDestination
     data object NewReleases : NavDestination
     data object Podcasts : NavDestination
@@ -204,6 +236,8 @@ sealed interface NavDestination {
     data class SectionGridView(val title: String, val items: List<SpotifyHomeFeedItem>) : NavDestination
     data object AudioStudio : NavDestination
     data object Stats : NavDestination
+    data object StreamingServices : NavDestination
+    data object GoogleDrive : NavDestination
     data object Extensions : NavDestination
     data object Settings : NavDestination
     data class LocalPlaylistView(val playlistId: String) : NavDestination
@@ -212,20 +246,18 @@ sealed interface NavDestination {
     data class SpotifyArtistView(val artistId: String) : NavDestination
 }
 
-private enum class SidebarChip(val label: String) {
-    PLAYLISTS("Плейлисты"),
-    ARTISTS("Исполнители"),
-    ALBUMS("Альбомы"),
-    LOCAL("Локальные"),
-}
-
 @Composable
 fun DesktopShell(
     container: AppContainer,
     keyboardCommands: SharedFlow<KeyboardCommand>? = null,
 ) {
     val palette = LocalSpotishitPalette.current
+    val style = LocalSpotishitStyle.current
+    val activeSkin = LocalSpotishitSkin.current
+    val hasWallpaper = activeSkin?.wallpaperPath != null
+    val wallpaperBitmap = rememberSkinBitmap(activeSkin?.wallpaperPath)
     val authState by container.spotifyAuthState.collectAsState()
+    val driveState by container.googleDrive.state.collectAsState()
     val localTracks by container.libraryRepository.tracks.collectAsState()
     val localPlaylists by container.libraryRepository.playlists.collectAsState()
     val downloads by container.downloadManager.downloadedEntries.collectAsState()
@@ -251,6 +283,7 @@ fun DesktopShell(
     val sleepTimerState by container.sleepTimer.state.collectAsState()
     val currentHeatmap by container.currentTrackHeatmap.collectAsState()
     val karaokeState by container.karaokeState.collectAsState()
+    val videoState by container.musicVideoState.collectAsState()
     val isOnline by container.networkMonitor.isOnline.collectAsState()
     val isPlaying by remember {
         container.playbackSnapshot.map { it.isPlaying }.distinctUntilChanged()
@@ -335,7 +368,51 @@ fun DesktopShell(
     val currentTrackLiked = currentTrack?.let { it.id in likedTrackIds || it.liked } ?: false
     val dspActive = settings.audio.equalizer.enabled || settings.audio.effect.isActive
 
-    Box(modifier = Modifier.fillMaxSize().background(palette.background)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .then(
+                if (style.isGlass) {
+                    Modifier.drawBehind {
+                        val maxDim = maxOf(size.width, size.height).coerceAtLeast(1f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(size.width * 0.16f, size.height * 0.18f),
+                                radius = maxDim * 0.56f,
+                            ),
+                            radius = maxDim * 0.56f,
+                            center = Offset(size.width * 0.16f, size.height * 0.18f),
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    palette.highlight.copy(alpha = if (palette.isDark) 0.12f else 0.08f),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(size.width * 0.86f, size.height * 0.82f),
+                                radius = maxDim * 0.52f,
+                            ),
+                            radius = maxDim * 0.52f,
+                            center = Offset(size.width * 0.86f, size.height * 0.82f),
+                        )
+                    }
+                } else Modifier,
+            ),
+    ) {
+        if (wallpaperBitmap != null && activeSkin != null) {
+            Image(
+                bitmap = wallpaperBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = activeSkin.manifest.wallpaperAlpha.coerceIn(0.05f, 1f),
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             // 1. Global Spotify Top Bar
             SpotifyTopBar(
@@ -345,7 +422,8 @@ fun DesktopShell(
                 searchQuery = globalSearchQuery,
                 searchFocusRequester = searchFocusRequester,
                 authState = authState,
-                dspActive = dspActive,
+                driveConnected = driveState.connected,
+                sleepTimerBadge = sleepTimerState.formatBadge(),
                 availableUpdateVersion = (updateState as? UpdateCheckState.UpdateAvailable)?.latestVersion,
                 onOpenUpdateDialog = { showUpdateDialog = true },
                 onLogoClick = { navigate(NavDestination.Home) },
@@ -364,8 +442,10 @@ fun DesktopShell(
                     }
                 },
                 onBrowseClick = { navigate(NavDestination.Library) },
-                onOpenAudioStudio = { toggleDestination(NavDestination.AudioStudio) },
                 onOpenNewReleases = { toggleDestination(NavDestination.NewReleases) },
+                onOpenStreamingServices = { toggleDestination(NavDestination.StreamingServices) },
+                onOpenGoogleDrive = { toggleDestination(NavDestination.GoogleDrive) },
+                onOpenSleepTimer = { showSleepTimerDialog = true },
                 onOpenStats = { toggleDestination(NavDestination.Stats) },
                 onOpenExtensions = { toggleDestination(NavDestination.Extensions) },
                 onOpenSettings = { toggleDestination(NavDestination.Settings) },
@@ -426,8 +506,7 @@ fun DesktopShell(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.surface),
+                        .spotishitPaneSurface(palette, style, hasWallpaper = hasWallpaper),
                 ) {
                     when (val dest = destination) {
                         NavDestination.Home -> HomeScreen(
@@ -441,6 +520,7 @@ fun DesktopShell(
                             onOpenPlaylist = { id -> navigate(NavDestination.SpotifyPlaylistView(id)) },
                             onOpenLocalPlaylist = { id -> navigate(NavDestination.LocalPlaylistView(id)) },
                             onOpenSectionAll = { title, items -> navigate(NavDestination.SectionGridView(title, items)) },
+                            onOpenFullscreen = { fullscreenPlayer = true },
                         )
                         is NavDestination.SectionGridView -> HomeSectionGridScreen(
                             title = dest.title,
@@ -470,9 +550,46 @@ fun DesktopShell(
                         NavDestination.Library -> LibraryScreen(
                             container = container,
                             initialFilter = LibraryFilter.ALL,
-                            title = "Моя медиатека",
+                            initialTab = 0,
+                            title = "Локальные файлы",
                             onOpenAlbum = { id -> navigate(NavDestination.SpotifyAlbumView(id)) },
                             onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
+                            onOpenPlaylist = { id -> navigate(NavDestination.SpotifyPlaylistView(id)) },
+                            onOpenLocalPlaylist = { id -> navigate(NavDestination.LocalPlaylistView(id)) },
+                            onCreatePlaylist = { showCreatePlaylist = true },
+                        )
+                        NavDestination.LibraryAlbums -> LibraryScreen(
+                            container = container,
+                            initialFilter = LibraryFilter.ALL,
+                            initialTab = 2,
+                            title = "Альбомы",
+                            onOpenAlbum = { id -> navigate(NavDestination.SpotifyAlbumView(id)) },
+                            onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
+                            onOpenPlaylist = { id -> navigate(NavDestination.SpotifyPlaylistView(id)) },
+                            onOpenLocalPlaylist = { id -> navigate(NavDestination.LocalPlaylistView(id)) },
+                            onCreatePlaylist = { showCreatePlaylist = true },
+                        )
+                        NavDestination.LibraryArtists -> LibraryScreen(
+                            container = container,
+                            initialFilter = LibraryFilter.ALL,
+                            initialTab = 3,
+                            title = "Исполнители",
+                            onOpenAlbum = { id -> navigate(NavDestination.SpotifyAlbumView(id)) },
+                            onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
+                            onOpenPlaylist = { id -> navigate(NavDestination.SpotifyPlaylistView(id)) },
+                            onOpenLocalPlaylist = { id -> navigate(NavDestination.LocalPlaylistView(id)) },
+                            onCreatePlaylist = { showCreatePlaylist = true },
+                        )
+                        NavDestination.LibraryPlaylists -> LibraryScreen(
+                            container = container,
+                            initialFilter = LibraryFilter.ALL,
+                            initialTab = 5,
+                            title = "Плейлисты",
+                            onOpenAlbum = { id -> navigate(NavDestination.SpotifyAlbumView(id)) },
+                            onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
+                            onOpenPlaylist = { id -> navigate(NavDestination.SpotifyPlaylistView(id)) },
+                            onOpenLocalPlaylist = { id -> navigate(NavDestination.LocalPlaylistView(id)) },
+                            onCreatePlaylist = { showCreatePlaylist = true },
                         )
                         NavDestination.Liked -> LibraryScreen(
                             container = container,
@@ -480,6 +597,9 @@ fun DesktopShell(
                             title = "Любимые треки",
                             onOpenAlbum = { id -> navigate(NavDestination.SpotifyAlbumView(id)) },
                             onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
+                            onOpenPlaylist = { id -> navigate(NavDestination.SpotifyPlaylistView(id)) },
+                            onOpenLocalPlaylist = { id -> navigate(NavDestination.LocalPlaylistView(id)) },
+                            onCreatePlaylist = { showCreatePlaylist = true },
                         )
                         NavDestination.NewReleases -> NewReleasesScreen(
                             container = container,
@@ -512,8 +632,17 @@ fun DesktopShell(
                             onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
                             onOpenSettings = { navigate(NavDestination.Settings) },
                         )
+                        NavDestination.StreamingServices -> StreamingServicesScreen(
+                            container = container,
+                            onOpenSpotifyFallback = { showSpotifyAuth = true },
+                        )
+                        NavDestination.GoogleDrive -> GoogleDriveScreen(container)
                         NavDestination.Extensions -> ExtensionsScreen(container)
-                        NavDestination.Settings -> SettingsScreen(container)
+                        NavDestination.Settings -> SettingsScreen(
+                            container = container,
+                            onOpenStreamingServices = { navigate(NavDestination.StreamingServices) },
+                            onOpenGoogleDrive = { navigate(NavDestination.GoogleDrive) },
+                        )
                         is NavDestination.LocalPlaylistView -> {
                             val pl = localPlaylists.firstOrNull { it.id == dest.playlistId }
                             if (pl != null) {
@@ -572,11 +701,16 @@ fun DesktopShell(
                         onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
                         onOpenAlbum = { id -> navigate(NavDestination.SpotifyAlbumView(id)) },
                         onPlayArtistTrack = { t -> container.playFromList(listOf(t), 0, contextTitle = artistOverview?.name) },
+                        onStartWaveForTrack = container::startWaveForTrack,
+                        onStartWaveForArtist = { id, name -> container.startWaveForArtist(id, name) },
                         onShareTrack = container::shareTrack,
                         onOpenMeaning = { if (currentTrack != null) showMeaningDialog = true },
                         onJumpToBestPart = if (currentHeatmap != null) ({ container.jumpToBestPart() }) else null,
                         onOpenNerdStats = { showNerdStats = !showNerdStats },
-                        onOpenMusicVideo = { currentTrack?.let(container::openMusicVideoForTrack) },
+                        videoState = videoState,
+                        videoFrameFlow = container.musicVideoFrame,
+                        onToggleVideo = container::toggleMusicVideo,
+                        onExpandVideo = { fullscreenPlayer = true },
                         onOpenCenterLyrics = { navigate(NavDestination.CenterLyrics) },
                         onJumpToQueueIndex = container::jumpToQueueIndex,
                         onMoveQueueItem = container::moveQueueItem,
@@ -592,17 +726,17 @@ fun DesktopShell(
             SpotifyBottomPlayerBar(
                 isTrackLiked = currentTrackLiked,
                 queue = queue,
+                coverShape = settings.coverShape,
                 rightPanelMode = rightPanelMode,
                 isCenterLyricsOpen = destination == NavDestination.CenterLyrics,
                 isAudioStudioOpen = destination == NavDestination.AudioStudio,
-                sleepTimerBadge = sleepTimerState.formatBadge(),
+                dspActive = dspActive,
                 hasBestPart = currentHeatmap != null,
                 onToggleRightMode = { target ->
                     rightPanelMode = if (rightPanelMode == target) null else target
                 },
                 onToggleCenterLyrics = { toggleDestination(NavDestination.CenterLyrics) },
                 onOpenAudioStudio = { toggleDestination(NavDestination.AudioStudio) },
-                onOpenSleepTimer = { showSleepTimerDialog = true },
                 onJumpToBestPart = container::jumpToBestPart,
                 onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
                 onOpenFullscreen = { fullscreenPlayer = true },
@@ -870,7 +1004,8 @@ private fun SpotifyTopBar(
     searchQuery: String,
     searchFocusRequester: FocusRequester,
     authState: SpotifyAuthState,
-    dspActive: Boolean,
+    driveConnected: Boolean = false,
+    sleepTimerBadge: String = "",
     availableUpdateVersion: String? = null,
     onOpenUpdateDialog: () -> Unit = {},
     onLogoClick: () -> Unit,
@@ -880,8 +1015,10 @@ private fun SpotifyTopBar(
     onSearchQueryChange: (String) -> Unit,
     onSearchClick: () -> Unit,
     onBrowseClick: () -> Unit,
-    onOpenAudioStudio: () -> Unit,
     onOpenNewReleases: () -> Unit = {},
+    onOpenStreamingServices: () -> Unit = {},
+    onOpenGoogleDrive: () -> Unit = {},
+    onOpenSleepTimer: () -> Unit = {},
     onOpenStats: () -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -1020,11 +1157,11 @@ private fun SpotifyTopBar(
             }
         }
 
-        // Right: Update pill, Audio DSP, Extensions, Settings, Account Avatar
+        // Right: Update pill, Notifications, Account menu (Stats, Extensions, Settings)
         Row(
             modifier = Modifier.weight(0.26f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
         ) {
             if (availableUpdateVersion != null) {
                 Text(
@@ -1038,25 +1175,6 @@ private fun SpotifyTopBar(
                         .clickable(onClick = onOpenUpdateDialog)
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 )
-                Spacer(Modifier.width(2.dp))
-            }
-            Box(modifier = Modifier.size(34.dp)) {
-                TopUtilityIcon(
-                    icon = Icons.Default.Tune,
-                    contentDescription = "Эквалайзер и DSP",
-                    active = current == NavDestination.AudioStudio,
-                    onClick = onOpenAudioStudio,
-                )
-                if (dspActive) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 5.dp, end = 5.dp)
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent),
-                    )
-                }
             }
             TopUtilityIcon(
                 icon = Icons.Default.Notifications,
@@ -1064,34 +1182,16 @@ private fun SpotifyTopBar(
                 active = current == NavDestination.NewReleases,
                 onClick = onOpenNewReleases,
             )
-            TopUtilityIcon(
-                icon = Icons.Default.Insights,
-                contentDescription = "Статистика",
-                active = current == NavDestination.Stats,
-                onClick = onOpenStats,
-            )
-            TopUtilityIcon(
-                icon = Icons.Default.Extension,
-                contentDescription = "Расширения",
-                active = current == NavDestination.Extensions,
-                onClick = onOpenExtensions,
-            )
-            TopUtilityIcon(
-                icon = Icons.Default.Settings,
-                contentDescription = "Настройки",
-                active = current == NavDestination.Settings,
-                onClick = onOpenSettings,
-            )
-            Spacer(Modifier.width(6.dp))
 
-            // Account Avatar Pill (unclipped outer Box so online indicator dot never clips)
+            // Account Avatar Pill with dropdown menu for secondary app pages
+            var profileMenuOpen by remember { mutableStateOf(false) }
             Box(modifier = Modifier.size(38.dp)) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CircleShape)
                         .background(palette.surfaceRaised)
-                        .clickable(onClick = onOpenAccount),
+                        .clickable { profileMenuOpen = true },
                     contentAlignment = Alignment.Center,
                 ) {
                     val avatarUrl = authState.user?.images?.bestUrl()
@@ -1125,6 +1225,110 @@ private fun SpotifyTopBar(
                             .padding(2.dp)
                             .clip(CircleShape)
                             .background(palette.accent),
+                    )
+                }
+                DropdownMenu(
+                    expanded = profileMenuOpen,
+                    onDismissRequest = { profileMenuOpen = false },
+                    containerColor = palette.surfaceRaised,
+                ) {
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Person,
+                                contentDescription = null,
+                                tint = if (authState.isSignedIn) palette.accent else palette.textPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = authState.user?.displayName ?: "Войти в Spotify",
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        },
+                        onClick = {
+                            profileMenuOpen = false
+                            onOpenAccount()
+                        },
+                    )
+                    HorizontalDivider(color = palette.outline.copy(alpha = 0.5f))
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.LibraryMusic,
+                                contentDescription = null,
+                                tint = if (authState.isSignedIn) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        text = { Text("Стриминговые сервисы", color = palette.textPrimary, fontSize = 13.sp) },
+                        onClick = {
+                            profileMenuOpen = false
+                            onOpenStreamingServices()
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Cloud,
+                                contentDescription = null,
+                                tint = if (driveConnected) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        text = { Text("Google Диск", color = palette.textPrimary, fontSize = 13.sp) },
+                        onClick = {
+                            profileMenuOpen = false
+                            onOpenGoogleDrive()
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Bedtime,
+                                contentDescription = null,
+                                tint = if (sleepTimerBadge.isNotBlank()) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = if (sleepTimerBadge.isNotBlank()) "Таймер сна · $sleepTimerBadge" else "Таймер сна",
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                            )
+                        },
+                        onClick = {
+                            profileMenuOpen = false
+                            onOpenSleepTimer()
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Insights, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
+                        text = { Text("Статистика", color = palette.textPrimary, fontSize = 13.sp) },
+                        onClick = {
+                            profileMenuOpen = false
+                            onOpenStats()
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Extension, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
+                        text = { Text("Расширения", color = palette.textPrimary, fontSize = 13.sp) },
+                        onClick = {
+                            profileMenuOpen = false
+                            onOpenExtensions()
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
+                        text = { Text("Настройки", color = palette.textPrimary, fontSize = 13.sp) },
+                        onClick = {
+                            profileMenuOpen = false
+                            onOpenSettings()
+                        },
                     )
                 }
             }
@@ -1248,357 +1452,323 @@ private fun SpotifyLibrarySidebar(
     onSelect: (NavDestination) -> Unit,
 ) {
     val palette = LocalSpotishitPalette.current
-    var activeChip by remember { mutableStateOf<SidebarChip?>(null) }
+    val style = LocalSpotishitStyle.current
+    val hasWallpaper = LocalSpotishitSkin.current?.wallpaperPath != null
     var searchOpen by remember { mutableStateOf(false) }
     var filterText by remember { mutableStateOf("") }
-    var sortAlpha by remember { mutableStateOf(false) }
 
-    val width = if (collapsed) 72.dp else 280.dp
+    val width = if (collapsed) 64.dp else 248.dp
     val q = filterText.trim()
 
-    val shownSpotifyPlaylists = remember(spotifyPlaylists, q, sortAlpha, activeChip) {
-        if (activeChip != null && activeChip != SidebarChip.PLAYLISTS) emptyList()
-        else spotifyPlaylists
-            .filter { q.isEmpty() || it.name.contains(q, true) }
-            .let { if (sortAlpha) it.sortedBy { p -> p.name.lowercase() } else it }
+    val shownSpotifyPlaylists = remember(spotifyPlaylists, q) {
+        spotifyPlaylists.filter { q.isEmpty() || it.name.contains(q, true) }
     }
-    val shownLocalPlaylists = remember(localPlaylists, q, sortAlpha, activeChip) {
-        if (activeChip != null && activeChip != SidebarChip.PLAYLISTS && activeChip != SidebarChip.LOCAL) emptyList()
-        else localPlaylists
-            .filter { q.isEmpty() || it.name.contains(q, true) }
-            .let { if (sortAlpha) it.sortedBy { p -> p.name.lowercase() } else it }
+    val shownLocalPlaylists = remember(localPlaylists, q) {
+        localPlaylists.filter { q.isEmpty() || it.name.contains(q, true) }
     }
-    val shownArtists = remember(spotifyArtists, q, sortAlpha, activeChip) {
-        if (activeChip != null && activeChip != SidebarChip.ARTISTS) emptyList()
-        else spotifyArtists
-            .filter { q.isEmpty() || it.name.contains(q, true) }
-            .let { if (sortAlpha) it.sortedBy { a -> a.name.lowercase() } else it }
-    }
-    val shownAlbums = remember(spotifyAlbums, q, sortAlpha, activeChip) {
-        if (activeChip != SidebarChip.ALBUMS) emptyList()
-        else spotifyAlbums
-            .filter { q.isEmpty() || it.name.contains(q, true) }
-            .let { if (sortAlpha) it.sortedBy { a -> a.name.lowercase() } else it }
-    }
+    val ownerFallback = authState.user?.displayName ?: "Spotify"
 
     Column(
         modifier = Modifier
             .width(width)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(8.dp))
-            .background(palette.surface)
-            .padding(top = 12.dp),
+            .spotishitPaneSurface(palette, style, hasWallpaper = hasWallpaper)
+            .padding(top = 8.dp, bottom = 8.dp),
     ) {
-        // Header: «Моя медиатека» + «+ Создать» + collapse toggle
-        if (collapsed) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                IconButton(onClick = onToggleCollapse, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Default.LibraryMusic, contentDescription = "Развернуть медиатеку", tint = palette.textSecondary)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(palette.surfaceRaised)
-                        .clickable(onClick = onCreatePlaylist),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Создать плейлист", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "Моя медиатека",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).clickable(onClick = onToggleCollapse),
+        // Subtle top collapse toggle
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+            horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onToggleCollapse, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    imageVector = if (collapsed) Icons.Default.ChevronRight else Icons.Default.ChevronLeft,
+                    contentDescription = if (collapsed) "Развернуть меню" else "Свернуть меню",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(18.dp),
                 )
-                Row(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(palette.surfaceRaised)
-                        .clickable(onClick = onCreatePlaylist)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
-                    Text("Создать", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                }
-                IconButton(onClick = onToggleCollapse, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.ChevronLeft, contentDescription = "Свернуть", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                }
-            }
-
-            // Filter Chips Row
-            Spacer(Modifier.height(10.dp))
-            LazyRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(SidebarChip.entries) { chip ->
-                    SpotifyPillChip(
-                        label = chip.label,
-                        selected = activeChip == chip,
-                        onClick = { activeChip = if (activeChip == chip) null else chip },
-                    )
-                }
-            }
-
-            // Inline Search & Sort Row
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                if (searchOpen) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(palette.surfaceSoft)
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Default.Search, null, tint = palette.textSecondary, modifier = Modifier.size(15.dp))
-                        BasicTextField(
-                            value = filterText,
-                            onValueChange = { filterText = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = palette.textPrimary, fontSize = 12.sp),
-                            cursorBrush = SolidColor(palette.textPrimary),
-                            modifier = Modifier.weight(1f).trackTextInputFocus(),
-                        )
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Закрыть поиск",
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(14.dp).clickable {
-                                filterText = ""
-                                searchOpen = false
-                            },
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                } else {
-                    IconButton(onClick = { searchOpen = true }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Search, contentDescription = "Поиск в медиатеке", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { sortAlpha = !sortAlpha }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = if (sortAlpha) "А–Я" else "Недавние",
-                        fontSize = 12.sp,
-                        color = palette.textSecondary,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Сортировка", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
-                }
             }
         }
 
-        Spacer(Modifier.height(6.dp))
-
-        // Scrollable Library Items
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            // Pinned: Любимые треки
-            if (activeChip == null || activeChip == SidebarChip.PLAYLISTS) {
-                if (q.isEmpty() || "любимые треки".contains(q, true)) {
-                    item(key = "pinned-liked") {
-                        LibraryIconRow(
-                            title = "Любимые треки",
-                            subtitle = "Плейлист • $likedCount трек.",
-                            selected = current == NavDestination.Liked,
-                            collapsed = collapsed,
-                            gradient = Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFFC4EFD9))),
-                            icon = Icons.Default.Favorite,
-                            onClick = { onSelect(NavDestination.Liked) },
-                        )
+            // Primary navigation
+            item(key = "nav-home") {
+                SidebarNavItem(
+                    label = "Главная",
+                    icon = if (current == NavDestination.Home) Icons.Default.Home else Icons.Outlined.Home,
+                    selected = current == NavDestination.Home,
+                    collapsed = collapsed,
+                    onClick = { onSelect(NavDestination.Home) },
+                )
+            }
+            item(key = "nav-search") {
+                SidebarNavItem(
+                    label = "Поиск",
+                    icon = Icons.Default.Search,
+                    selected = current == NavDestination.Search,
+                    collapsed = collapsed,
+                    onClick = { onSelect(NavDestination.Search) },
+                )
+            }
+            item(key = "nav-recents") {
+                SidebarNavItem(
+                    label = "Недавние",
+                    icon = Icons.Default.History,
+                    selected = current == NavDestination.Stats,
+                    collapsed = collapsed,
+                    onClick = { onSelect(NavDestination.Stats) },
+                )
+            }
+
+            // Library section
+            item(key = "sec-library") {
+                if (collapsed) {
+                    Spacer(Modifier.height(10.dp))
+                } else {
+                    SidebarSectionHeader(title = "Медиатека")
+                }
+            }
+            item(key = "lib-songs") {
+                SidebarNavItem(
+                    label = "Треки",
+                    icon = Icons.Default.MusicNote,
+                    selected = current == NavDestination.Liked,
+                    collapsed = collapsed,
+                    badge = likedCount.takeIf { it > 0 }?.toString(),
+                    onClick = { onSelect(NavDestination.Liked) },
+                )
+            }
+            item(key = "lib-albums") {
+                SidebarNavItem(
+                    label = "Альбомы",
+                    icon = Icons.Default.Album,
+                    selected = current == NavDestination.LibraryAlbums,
+                    collapsed = collapsed,
+                    badge = spotifyAlbums.size.takeIf { it > 0 }?.toString(),
+                    onClick = { onSelect(NavDestination.LibraryAlbums) },
+                )
+            }
+            item(key = "lib-artists") {
+                SidebarNavItem(
+                    label = "Исполнители",
+                    icon = Icons.Default.Person,
+                    selected = current == NavDestination.LibraryArtists,
+                    collapsed = collapsed,
+                    badge = spotifyArtists.size.takeIf { it > 0 }?.toString(),
+                    onClick = { onSelect(NavDestination.LibraryArtists) },
+                )
+            }
+            item(key = "lib-playlists") {
+                SidebarNavItem(
+                    label = "Плейлисты",
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    selected = current == NavDestination.LibraryPlaylists,
+                    collapsed = collapsed,
+                    badge = (spotifyPlaylists.size + localPlaylists.size).takeIf { it > 0 }?.toString(),
+                    onClick = { onSelect(NavDestination.LibraryPlaylists) },
+                )
+            }
+            if (localTracksCount > 0 || downloadsCount > 0) {
+                item(key = "lib-local") {
+                    SidebarNavItem(
+                        label = "Локальные",
+                        icon = Icons.Default.Folder,
+                        selected = current == NavDestination.Library,
+                        collapsed = collapsed,
+                        badge = (localTracksCount + downloadsCount).toString(),
+                        onClick = { onSelect(NavDestination.Library) },
+                    )
+                }
+            }
+
+            // Desktop Modes section
+            item(key = "sec-modes") {
+                if (collapsed) {
+                    Spacer(Modifier.height(10.dp))
+                } else {
+                    SidebarSectionHeader(title = "Режимы")
+                }
+            }
+            item(key = "mode-releases") {
+                SidebarNavItem(
+                    label = "Новые релизы",
+                    icon = Icons.Default.Notifications,
+                    selected = current == NavDestination.NewReleases,
+                    collapsed = collapsed,
+                    onClick = { onSelect(NavDestination.NewReleases) },
+                )
+            }
+            item(key = "mode-podcasts") {
+                SidebarNavItem(
+                    label = "Подкасты",
+                    icon = Icons.Default.Podcasts,
+                    selected = current == NavDestination.Podcasts,
+                    collapsed = collapsed,
+                    onClick = { onSelect(NavDestination.Podcasts) },
+                )
+            }
+            item(key = "mode-audiobooks") {
+                SidebarNavItem(
+                    label = "Аудиокниги",
+                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                    selected = current == NavDestination.Audiobooks,
+                    collapsed = collapsed,
+                    onClick = { onSelect(NavDestination.Audiobooks) },
+                )
+            }
+            item(key = "mode-wrapped") {
+                SidebarNavItem(
+                    label = "Replay / Итоги",
+                    icon = Icons.Default.AutoAwesome,
+                    selected = current == NavDestination.Wrapped,
+                    collapsed = collapsed,
+                    onClick = { onSelect(NavDestination.Wrapped) },
+                )
+            }
+            item(key = "mode-reels") {
+                SidebarNavItem(
+                    label = "Лента превью",
+                    icon = Icons.Default.Explore,
+                    selected = current == NavDestination.DiscoverReels,
+                    collapsed = collapsed,
+                    onClick = { onSelect(NavDestination.DiscoverReels) },
+                )
+            }
+            item(key = "mode-aimix") {
+                SidebarNavItem(
+                    label = "Моя волна",
+                    icon = Icons.Default.AutoFixHigh,
+                    selected = current == NavDestination.AiPlaylistBuilder,
+                    collapsed = collapsed,
+                    onClick = { onSelect(NavDestination.AiPlaylistBuilder) },
+                )
+            }
+
+            // Playlists list section
+            if (!collapsed) {
+                item(key = "sec-my-playlists") {
+                    SidebarSectionHeader(
+                        title = "Мои плейлисты",
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) filterText = "" }, modifier = Modifier.size(24.dp)) {
+                                    Icon(Icons.Default.Search, contentDescription = "Фильтр плейлистов", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+                                }
+                                IconButton(onClick = onCreatePlaylist, modifier = Modifier.size(24.dp)) {
+                                    Icon(Icons.Default.Add, contentDescription = "Создать плейлист", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                    )
+                }
+                if (searchOpen) {
+                    item(key = "playlist-filter-field") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.surfaceSoft)
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Default.Search, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                            BasicTextField(
+                                value = filterText,
+                                onValueChange = { filterText = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = palette.textPrimary, fontSize = 12.sp),
+                                cursorBrush = SolidColor(palette.textPrimary),
+                                modifier = Modifier.weight(1f).trackTextInputFocus(),
+                            )
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Очистить поиск",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(13.dp).clickable {
+                                    filterText = ""
+                                    searchOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+                items(shownSpotifyPlaylists, key = { "sp-${it.id}" }) { pl ->
+                    SidebarPlaylistRow(
+                        title = pl.name,
+                        subtitle = pl.owner?.displayName ?: ownerFallback,
+                        imageUrl = pl.images.bestUrl(),
+                        selected = (current as? NavDestination.SpotifyPlaylistView)?.playlistId == pl.id,
+                        onClick = { onSelect(NavDestination.SpotifyPlaylistView(pl.id)) },
+                    )
+                }
+                items(shownLocalPlaylists, key = { "loc-${it.id}" }) { pl ->
+                    SidebarPlaylistRow(
+                        title = pl.name,
+                        subtitle = "${pl.trackIds.size} трек.",
+                        imageUrl = null,
+                        selected = (current as? NavDestination.LocalPlaylistView)?.playlistId == pl.id,
+                        onClick = { onSelect(NavDestination.LocalPlaylistView(pl.id)) },
+                    )
+                }
+            } else {
+                item(key = "collapsed-add-pl") {
+                    Spacer(Modifier.height(6.dp))
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        IconButton(onClick = onCreatePlaylist, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Add, contentDescription = "Создать плейлист", tint = palette.textSecondary, modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }
 
-            // Local Music & Downloads entries
-            if (activeChip == SidebarChip.LOCAL || (activeChip == null && (localTracksCount > 0 || downloadsCount > 0))) {
-                if (localTracksCount > 0 && (q.isEmpty() || "локальная музыка".contains(q, true))) {
-                    item(key = "pinned-local") {
-                        LibraryIconRow(
-                            title = "Локальная музыка",
-                            subtitle = "Файлы • $localTracksCount трек.",
-                            selected = current == NavDestination.Library,
-                            collapsed = collapsed,
-                            gradient = Brush.linearGradient(listOf(Color(0xFF006450), Color(0xFF1ED760))),
-                            icon = Icons.Default.Folder,
-                            onClick = { onSelect(NavDestination.Library) },
-                        )
-                    }
-                }
-                if (downloadsCount > 0 && (q.isEmpty() || "загрузки".contains(q, true))) {
-                    item(key = "pinned-downloads") {
-                        LibraryIconRow(
-                            title = "Загрузки",
-                            subtitle = "Офлайн • $downloadsCount трек.",
-                            selected = false,
-                            collapsed = collapsed,
-                            gradient = Brush.linearGradient(listOf(Color(0xFF1D4E89), Color(0xFF00B4D8))),
-                            icon = Icons.Default.DownloadDone,
-                            onClick = { onSelect(NavDestination.Library) },
-                        )
-                    }
-                }
-            }
-
-            // Quick-access Desktop Modes
-            if (activeChip == null && q.isEmpty()) {
-                item(key = "mode-podcasts") {
-                    LibraryIconRow(
-                        title = "Подкасты",
-                        subtitle = "Шоу и SponsorBlock",
-                        selected = current == NavDestination.Podcasts,
-                        collapsed = collapsed,
-                        gradient = Brush.linearGradient(listOf(Color(0xFF006450), Color(0xFF148A08))),
-                        icon = Icons.Default.Podcasts,
-                        onClick = { onSelect(NavDestination.Podcasts) },
-                    )
-                }
-                item(key = "mode-audiobooks") {
-                    LibraryIconRow(
-                        title = "Аудиокниги",
-                        subtitle = "LibriVox · Бесплатно",
-                        selected = current == NavDestination.Audiobooks,
-                        collapsed = collapsed,
-                        gradient = Brush.linearGradient(listOf(Color(0xFF5D4037), Color(0xFF8D6E63))),
-                        icon = Icons.AutoMirrored.Filled.MenuBook,
-                        onClick = { onSelect(NavDestination.Audiobooks) },
-                    )
-                }
-                item(key = "mode-wrapped") {
-                    LibraryIconRow(
-                        title = "Replay / Итоги",
-                        subtitle = "Топ треков и артистов",
-                        selected = current == NavDestination.Wrapped,
-                        collapsed = collapsed,
-                        gradient = Brush.linearGradient(listOf(Color(0xFFE91429), Color(0xFFFF6B35))),
-                        icon = Icons.Default.AutoAwesome,
-                        onClick = { onSelect(NavDestination.Wrapped) },
-                    )
-                }
-                item(key = "mode-reels") {
-                    LibraryIconRow(
-                        title = "Лента превью",
-                        subtitle = "Открытие музыки",
-                        selected = current == NavDestination.DiscoverReels,
-                        collapsed = collapsed,
-                        gradient = Brush.linearGradient(listOf(Color(0xFF7B2CBF), Color(0xFFC77DFF))),
-                        icon = Icons.Default.Explore,
-                        onClick = { onSelect(NavDestination.DiscoverReels) },
-                    )
-                }
-                item(key = "mode-aimix") {
-                    LibraryIconRow(
-                        title = "AI-миксы",
-                        subtitle = "Генератор плейлистов",
-                        selected = current == NavDestination.AiPlaylistBuilder,
-                        collapsed = collapsed,
-                        gradient = Brush.linearGradient(listOf(Color(0xFF0077B6), Color(0xFF00B4D8))),
-                        icon = Icons.Default.AutoFixHigh,
-                        onClick = { onSelect(NavDestination.AiPlaylistBuilder) },
-                    )
-                }
-            }
-
-            // Spotify Playlists
-            items(shownSpotifyPlaylists, key = { "sp-${it.id}" }) { pl ->
-                LibraryImageRow(
-                    title = pl.name,
-                    subtitle = "Плейлист • ${pl.owner?.displayName ?: authState.user?.displayName ?: "Spotify"}",
-                    imageUrl = pl.images.bestUrl(),
-                    circular = false,
-                    selected = (current as? NavDestination.SpotifyPlaylistView)?.playlistId == pl.id,
-                    collapsed = collapsed,
-                    onClick = { onSelect(NavDestination.SpotifyPlaylistView(pl.id)) },
-                )
-            }
-
-            // Local Playlists
-            items(shownLocalPlaylists, key = { "loc-${it.id}" }) { pl ->
-                LibraryImageRow(
-                    title = pl.name,
-                    subtitle = "Плейлист • ${pl.trackIds.size} трек.",
-                    imageUrl = null,
-                    circular = false,
-                    selected = (current as? NavDestination.LocalPlaylistView)?.playlistId == pl.id,
-                    collapsed = collapsed,
-                    onClick = { onSelect(NavDestination.LocalPlaylistView(pl.id)) },
-                )
-            }
-
-            // Spotify Artists
-            items(shownArtists, key = { "art-${it.id}" }) { artist ->
-                LibraryImageRow(
-                    title = artist.name,
-                    subtitle = "Исполнитель",
-                    imageUrl = artist.images.bestUrl(),
-                    circular = true,
-                    selected = (current as? NavDestination.SpotifyArtistView)?.artistId == artist.id,
-                    collapsed = collapsed,
-                    onClick = { onSelect(NavDestination.SpotifyArtistView(artist.id)) },
-                )
-            }
-
-            // Spotify Albums
-            items(shownAlbums, key = { "alb-${it.id}" }) { album ->
-                LibraryImageRow(
-                    title = album.name,
-                    subtitle = "Альбом • ${album.artists.joinToString(", ") { it.name }}",
-                    imageUrl = album.images.bestUrl(),
-                    circular = false,
-                    selected = (current as? NavDestination.SpotifyAlbumView)?.albumId == album.id,
-                    collapsed = collapsed,
-                    onClick = { onSelect(NavDestination.SpotifyAlbumView(album.id)) },
-                )
-            }
-
-            item { Spacer(Modifier.height(10.dp)) }
+            item { Spacer(Modifier.height(8.dp)) }
         }
     }
 }
 
 @Composable
-private fun LibraryIconRow(
+private fun SidebarSectionHeader(
     title: String,
-    subtitle: String,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val palette = LocalSpotishitPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 6.dp, top = 14.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = title,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textSecondary.copy(alpha = 0.85f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        trailing?.invoke()
+    }
+}
+
+@Composable
+private fun SidebarNavItem(
+    label: String,
+    icon: ImageVector,
     selected: Boolean,
     collapsed: Boolean,
-    gradient: Brush,
-    icon: ImageVector,
+    badge: String? = null,
     onClick: () -> Unit,
 ) {
     val palette = LocalSpotishitPalette.current
@@ -1609,43 +1779,46 @@ private fun LibraryIconRow(
         hovered -> palette.surfaceRaised
         else -> Color.Transparent
     }
+    val fg = when {
+        selected -> palette.textPrimary
+        hovered -> palette.textPrimary
+        else -> palette.textSecondary
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(bg)
             .hoverable(interactionSource)
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = if (collapsed) 0.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(gradient),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(22.dp))
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = fg,
+            modifier = Modifier.size(20.dp),
+        )
         if (!collapsed) {
-            Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (badge != null) {
                 Text(
-                    title,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (selected) palette.accent else palette.textPrimary,
+                    text = badge,
+                    fontSize = 11.sp,
+                    color = palette.textSecondary.copy(alpha = 0.7f),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    subtitle,
-                    fontSize = 12.sp,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1653,13 +1826,11 @@ private fun LibraryIconRow(
 }
 
 @Composable
-private fun LibraryImageRow(
+private fun SidebarPlaylistRow(
     title: String,
     subtitle: String,
     imageUrl: String?,
-    circular: Boolean,
     selected: Boolean,
-    collapsed: Boolean,
     onClick: () -> Unit,
 ) {
     val palette = LocalSpotishitPalette.current
@@ -1674,37 +1845,36 @@ private fun LibraryImageRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .height(36.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .hoverable(interactionSource)
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         ArtworkThumbnail(
             artworkUrl = imageUrl,
-            size = 48.dp,
-            shape = if (circular) CircleShape else RoundedCornerShape(4.dp),
+            size = 26.dp,
+            shape = RoundedCornerShape(4.dp),
         )
-        if (!collapsed) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    title,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (selected) palette.accent else palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    subtitle,
-                    fontSize = 12.sp,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) palette.textPrimary else palette.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (hovered && subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                fontSize = 10.sp,
+                color = palette.textSecondary.copy(alpha = 0.65f),
+                maxLines = 1,
+            )
         }
     }
 }
@@ -1719,26 +1889,32 @@ private fun CenterLyricsDestination(
     onOpenFullscreen: () -> Unit,
     onOpenMeaning: () -> Unit = {},
 ) {
-    DisposableEffect(Unit) {
-        container.audioEngine.acquireSpectrum()
-        onDispose { container.audioEngine.releaseSpectrum() }
-    }
-    val snapshot by container.playbackSnapshot.collectAsState()
-    val spectrumBars by container.spectrumBars.collectAsState()
     val settings by container.settingsRepository.settings.collectAsState()
     val karaokeState by container.karaokeState.collectAsState()
-    val track = snapshot.currentTrack
+    val videoState by container.musicVideoState.collectAsState()
+    val activeTrack by container.currentTrack.collectAsState()
+    val track = activeTrack
+    val isPlaying by remember {
+        container.playbackSnapshot.map { it.isPlaying }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+    DisposableEffect(videoState.enabled) {
+        if (!videoState.enabled) {
+            container.audioEngine.acquireSpectrum()
+            onDispose { container.audioEngine.releaseSpectrum() }
+        } else {
+            onDispose {}
+        }
+    }
     val artPalette = rememberArtworkPalette(
         artworkPath = track?.artworkPath,
         artworkUrl = track?.artworkUrl,
     )
-    val beatEnergy = remember(spectrumBars) {
-        if (spectrumBars.isEmpty()) 0f else spectrumBars.take(4).average().toFloat()
-    }
     AdaptiveMeshBackdrop(
         artworkPalette = artPalette,
-        beatEnergy = if (snapshot.isPlaying) beatEnergy else 0f,
+        beatEnergyFlow = if (isPlaying && !videoState.enabled) container.spectrumBars else null,
         style = settings.playerBackdropStyle,
+        videoFrameFlow = if (videoState.enabled) container.musicVideoFrame else null,
+        videoDimAlpha = 0.50f,
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -1768,23 +1944,61 @@ private fun CenterLyricsDestination(
                         Text("Текст песни", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (track != null) {
+                        if (track.sourceType != com.music.spotui.desktop.domain.model.TrackSourceType.LOCAL) {
+                            val videoColor = if (videoState.status == VideoStatus.PLAYING) Color(0xFF1ED760) else Color(0xFFF5A623)
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (videoState.enabled) videoColor.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.10f),
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (videoState.enabled) videoColor.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.20f),
+                                        shape = RoundedCornerShape(50),
+                                    )
+                                    .clickable(onClick = container::toggleMusicVideo)
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.OndemandVideo,
+                                    contentDescription = null,
+                                    tint = if (videoState.enabled) videoColor else Color.White,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = if (videoState.status == VideoStatus.LOADING) "Клип…" else "Клип",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                        val karaokeColor = if (karaokeState.mode == KaraokeMode.AI) Color(0xFF1ED760) else Color(0xFFF5A623)
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(
-                                    if (karaokeState.isOn) artPalette.accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.14f),
+                                    if (karaokeState.isOn) karaokeColor.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.10f),
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (karaokeState.isOn) karaokeColor.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.20f),
+                                    shape = RoundedCornerShape(50),
                                 )
                                 .clickable(onClick = container::toggleKaraoke)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
                                 Icons.Default.Mic,
                                 contentDescription = null,
-                                tint = if (karaokeState.isOn) Color.Black else Color.White,
+                                tint = if (karaokeState.isOn) karaokeColor else Color.White,
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
@@ -1796,7 +2010,7 @@ private fun CenterLyricsDestination(
                                 },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (karaokeState.isOn) Color.Black else Color.White,
+                                color = Color.White,
                             )
                         }
                         SpotifyOutlinedPillButton(
@@ -1811,20 +2025,28 @@ private fun CenterLyricsDestination(
                 }
             }
             if (karaokeState.isOn && track != null) {
-                KaraokeControlBar(
-                    state = karaokeState,
-                    onVocalLevelChange = container::setKaraokeVocalLevel,
-                    onDisable = container::toggleKaraoke,
-                    onDarkBackdrop = true,
-                    modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = 6.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    KaraokeControlBar(
+                        state = karaokeState,
+                        onVocalLevelChange = container::setKaraokeVocalLevel,
+                        onDisable = container::toggleKaraoke,
+                        onDarkBackdrop = true,
+                    )
+                }
             }
             StudioLyricsView(
                 lyrics = lyrics,
                 loading = lyricsLoading,
-                positionMs = snapshot.positionMs,
+                playbackSnapshotFlow = container.playbackSnapshot,
                 fontScale = fontScale,
                 fullscreen = true,
+                karaokeMode = karaokeState.isOn,
                 transparentBackground = true,
                 accentOverride = artPalette.accent,
                 offsetNudgeMs = lyricsOffsetNudgeMs,
@@ -1841,41 +2063,77 @@ private fun CenterLyricsDestination(
 private fun SpotifyBottomPlayerBar(
     isTrackLiked: Boolean,
     queue: QueueState,
+    coverShape: CoverShape = CoverShape.ROUNDED,
     rightPanelMode: RightPanelMode?,
     isCenterLyricsOpen: Boolean,
     isAudioStudioOpen: Boolean,
-    sleepTimerBadge: String = "",
+    dspActive: Boolean = false,
     hasBestPart: Boolean = false,
     onToggleRightMode: (RightPanelMode) -> Unit,
     onToggleCenterLyrics: () -> Unit,
     onOpenAudioStudio: () -> Unit,
-    onOpenSleepTimer: () -> Unit = {},
     onJumpToBestPart: () -> Unit = {},
     onOpenArtist: (String) -> Unit,
     onOpenFullscreen: () -> Unit,
     container: AppContainer,
 ) {
     val palette = LocalSpotishitPalette.current
-    val snapshot by container.playbackSnapshot.collectAsState()
-    val track = snapshot.currentTrack
-    val isBuffering = snapshot.status == PlaybackStatus.BUFFERING
-    val isMuted = snapshot.volume <= 0.01f
-    var previewSeekFraction by remember(track?.id) { mutableStateOf<Float?>(null) }
+    val style = LocalSpotishitStyle.current
+    val activeSkin = LocalSpotishitSkin.current
+    val playerBarBitmap = rememberSkinBitmap(activeSkin?.playerBarPath)
+    val useLedViz = activeSkin?.winampLedVisualizer == true
+    val activeTrack by container.currentTrack.collectAsState()
+    val track = activeTrack
+    val isPlaying by remember {
+        container.playbackSnapshot.map { it.isPlaying }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+    val status by remember {
+        container.playbackSnapshot.map { it.status }.distinctUntilChanged()
+    }.collectAsState(initial = PlaybackStatus.IDLE)
+    val errorMessage by remember {
+        container.playbackSnapshot.map { it.errorMessage }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val volume by remember {
+        container.playbackSnapshot.map { it.volume }.distinctUntilChanged()
+    }.collectAsState(initial = 0.85f)
+    val isBuffering = status == PlaybackStatus.BUFFERING
+    val isMuted = volume <= 0.01f
 
-    val displayedProgress = previewSeekFraction ?: snapshot.progressFraction
-    val displayedPositionMs = previewSeekFraction
-        ?.takeIf { snapshot.durationMs > 0L }
-        ?.let { (it * snapshot.durationMs).toLong() }
-        ?: snapshot.positionMs
+    DisposableEffect(useLedViz) {
+        if (useLedViz) {
+            container.audioEngine.acquireSpectrum()
+            onDispose { container.audioEngine.releaseSpectrum() }
+        } else {
+            onDispose {}
+        }
+    }
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(82.dp)
-            .background(palette.background)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(palette.background),
     ) {
+        if (playerBarBitmap != null && activeSkin != null) {
+            Image(
+                bitmap = playerBarBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = activeSkin.manifest.playerBarAlpha.coerceIn(0.05f, 1f),
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.background.copy(alpha = if (palette.isDark) 0.35f else 0.25f)),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         // Left: Track Info (30%)
         Row(
             modifier = Modifier.weight(0.30f),
@@ -1884,11 +2142,13 @@ private fun SpotifyBottomPlayerBar(
         ) {
             if (track != null) {
                 Box(modifier = Modifier.clickable(onClick = onOpenFullscreen)) {
-                    ArtworkThumbnail(
+                    StyledTrackArtwork(
                         artworkPath = track.artworkPath,
                         artworkUrl = track.artworkUrl,
-                        size = 56.dp,
-                        shape = RoundedCornerShape(4.dp),
+                        coverShape = coverShape,
+                        isPlaying = isPlaying,
+                        roundedCorner = style.artworkRadius,
+                        modifier = Modifier.size(56.dp),
                     )
                 }
                 Column(modifier = Modifier.weight(1f, fill = false)) {
@@ -1902,13 +2162,13 @@ private fun SpotifyBottomPlayerBar(
                         modifier = Modifier.clickable(onClick = onOpenFullscreen),
                     )
                     Text(
-                        text = if (snapshot.status == PlaybackStatus.ERROR && !snapshot.errorMessage.isNullOrBlank()) {
-                            snapshot.errorMessage!!
+                        text = if (status == PlaybackStatus.ERROR && !errorMessage.isNullOrBlank()) {
+                            errorMessage!!
                         } else {
                             track.displayArtist
                         },
                         fontSize = 11.sp,
-                        color = if (snapshot.status == PlaybackStatus.ERROR) palette.highlight else palette.textSecondary,
+                        color = if (status == PlaybackStatus.ERROR) palette.highlight else palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = if (!track.spotifyArtistId.isNullOrBlank()) {
@@ -1971,7 +2231,7 @@ private fun SpotifyBottomPlayerBar(
                         CircularProgressIndicator(color = palette.background, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     } else {
                         Icon(
-                            if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = "Воспроизведение / Пауза",
                             tint = palette.background,
                             modifier = Modifier.size(22.dp),
@@ -1991,44 +2251,33 @@ private fun SpotifyBottomPlayerBar(
 
             Spacer(Modifier.height(4.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = formatDuration(displayedPositionMs),
-                    fontSize = 11.sp,
-                    color = palette.textSecondary,
-                    modifier = Modifier.width(34.dp),
-                )
-                SpotifySlimSlider(
-                    value = displayedProgress,
-                    enabled = snapshot.durationMs > 0L,
-                    onValueChange = { frac ->
-                        previewSeekFraction = frac
-                    },
-                    onValueChangeFinished = { frac ->
-                        previewSeekFraction = null
-                        if (snapshot.durationMs > 0L) container.seekToMs((frac * snapshot.durationMs).toLong())
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = formatDuration(snapshot.durationMs),
-                    fontSize = 11.sp,
-                    color = palette.textSecondary,
-                    modifier = Modifier.width(34.dp),
-                )
-            }
+            IsolatedProgressSliderRow(
+                snapshotFlow = container.playbackSnapshot,
+                trackKey = track?.id,
+                onSeekMs = container::seekToMs,
+                textColor = palette.textSecondary,
+                timeWidth = 34.dp,
+            )
         }
 
-        // Right: Panel Toggles + Volume + Fullscreen (30%)
+        // Right: Panel Toggles + More Menu + Volume + Fullscreen (30%)
         Row(
             modifier = Modifier.weight(0.30f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
         ) {
+            if (useLedViz) {
+                IsolatedBeatVisualizer(
+                    spectrumFlow = container.spectrumBars,
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .width(86.dp)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 3.dp, vertical = 2.dp),
+                )
+            }
             TransportToggleIcon(
                 icon = Icons.Default.SmartDisplay,
                 contentDescription = "Экран «Сейчас играет»",
@@ -2049,47 +2298,57 @@ private fun SpotifyBottomPlayerBar(
             )
             TransportToggleIcon(
                 icon = Icons.Default.Tune,
-                contentDescription = "Аудио DSP",
-                active = isAudioStudioOpen,
+                contentDescription = "Эквалайзер и DSP",
+                active = isAudioStudioOpen || dspActive,
                 onClick = onOpenAudioStudio,
             )
-            if (hasBestPart) {
+            if (track != null) {
                 TransportToggleIcon(
-                    icon = Icons.Default.LocalFireDepartment,
-                    contentDescription = "Лучший момент трека",
-                    active = true,
-                    onClick = onJumpToBestPart,
+                    icon = Icons.Default.AutoFixHigh,
+                    contentDescription = "Моя волна по треку",
+                    active = false,
+                    onClick = { container.startWaveForTrack(track) },
                 )
+                if (hasBestPart) {
+                    DesktopIconTooltip(text = "Лучший момент трека", preferAbove = true) {
+                        IconButton(onClick = onJumpToBestPart, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Default.LocalFireDepartment,
+                                contentDescription = "Лучший момент трека",
+                                tint = Color(0xFFFF8C42),
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                }
             }
-            Box(contentAlignment = Alignment.Center) {
-                TransportToggleIcon(
-                    icon = Icons.Default.Bedtime,
-                    contentDescription = if (sleepTimerBadge.isNotBlank()) "Таймер сна: $sleepTimerBadge" else "Таймер сна",
-                    active = sleepTimerBadge.isNotBlank(),
-                    onClick = onOpenSleepTimer,
-                )
-            }
-            IconButton(onClick = container::toggleMute, modifier = Modifier.size(30.dp)) {
-                Icon(
-                    if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = if (isMuted) "Включить звук" else "Выключить звук",
-                    tint = if (isMuted) palette.highlight else palette.textSecondary,
-                    modifier = Modifier.size(19.dp),
-                )
+            Spacer(Modifier.width(6.dp))
+            DesktopIconTooltip(text = if (isMuted) "Включить звук" else "Выключить звук", preferAbove = true) {
+                IconButton(onClick = container::toggleMute, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (isMuted) "Включить звук" else "Выключить звук",
+                        tint = if (isMuted) palette.highlight else palette.textSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
             }
             SpotifySlimSlider(
-                value = snapshot.volume,
+                value = volume,
                 onValueChange = { vol -> container.updateAudioConfig { it.copy(masterVolume = vol) } },
                 modifier = Modifier.width(96.dp),
             )
-            IconButton(onClick = onOpenFullscreen, enabled = track != null, modifier = Modifier.size(30.dp)) {
-                Icon(
-                    Icons.Default.OpenInFull,
-                    contentDescription = "На весь экран",
-                    tint = if (track != null) palette.textSecondary else Color(0xFF4D4D4D),
-                    modifier = Modifier.size(17.dp),
-                )
+            DesktopIconTooltip(text = "На весь экран", preferAbove = true) {
+                IconButton(onClick = onOpenFullscreen, enabled = track != null, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        Icons.Default.OpenInFull,
+                        contentDescription = "На весь экран",
+                        tint = if (track != null) palette.textSecondary else Color(0xFF4D4D4D),
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
             }
+        }
         }
     }
 }
@@ -2152,184 +2411,538 @@ private fun FullscreenNowPlayingOverlay(
     onClose: () -> Unit,
     container: AppContainer,
 ) {
-    DisposableEffect(Unit) {
-        container.audioEngine.acquireSpectrum()
-        onDispose { container.audioEngine.releaseSpectrum() }
-    }
-    val snapshot by container.playbackSnapshot.collectAsState()
-    val spectrum by container.spectrumBars.collectAsState()
+    val activeTrack by container.currentTrack.collectAsState()
+    val track = activeTrack
+    val isPlaying by remember {
+        container.playbackSnapshot.map { it.isPlaying }.distinctUntilChanged()
+    }.collectAsState(initial = false)
     val karaokeState by container.karaokeState.collectAsState()
-    val track = snapshot.currentTrack
-    var previewSeek by remember(track?.id) { mutableStateOf<Float?>(null) }
+    val videoState by container.musicVideoState.collectAsState()
+    var cinemaOnly by remember { mutableStateOf(false) }
+    val showCinema = cinemaOnly && videoState.enabled
+    var showKaraokeMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(karaokeState.isOn) {
+        if (!karaokeState.isOn) showKaraokeMenu = false
+    }
+
+    DisposableEffect(showCinema) {
+        if (!showCinema) {
+            container.audioEngine.acquireSpectrum()
+            onDispose { container.audioEngine.releaseSpectrum() }
+        } else {
+            onDispose {}
+        }
+    }
+
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus(force = true)
+    }
 
     val artPalette = rememberArtworkPalette(
         artworkPath = track?.artworkPath,
         artworkUrl = track?.artworkUrl,
     )
-    val beatEnergy = remember(spectrum) {
-        if (spectrum.isEmpty()) 0f else spectrum.take(4).average().toFloat()
-    }
-    val displayedFrac = previewSeek ?: snapshot.progressFraction
-    val displayedPosMs = previewSeek?.takeIf { snapshot.durationMs > 0L }?.let { (it * snapshot.durationMs).toLong() }
-        ?: snapshot.positionMs
 
     AdaptiveMeshBackdrop(
         artworkPalette = artPalette,
-        beatEnergy = if (snapshot.isPlaying) beatEnergy else 0f,
+        beatEnergyFlow = if (isPlaying && !videoState.enabled) container.spectrumBars else null,
         style = backdropStyle,
-        modifier = Modifier.fillMaxSize(),
+        videoFrameFlow = if (videoState.enabled) container.musicVideoFrame else null,
+        videoDimAlpha = if (showCinema) 0.18f else 0.46f,
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Main).changes.forEach { it.consume() }
+                    }
+                }
+            },
     ) {
-        IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(20.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Color.White)
-        }
-
-        Row(
-            modifier = Modifier.fillMaxSize().padding(48.dp),
-            horizontalArrangement = Arrangement.spacedBy(48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.width(380.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                StyledTrackArtwork(
-                    artworkPath = track?.artworkPath,
-                    artworkUrl = track?.artworkUrl,
-                    coverShape = coverShape,
-                    isPlaying = snapshot.isPlaying,
-                    roundedCorner = 12.dp,
-                    modifier = Modifier.size(332.dp),
-                )
-                Spacer(Modifier.height(22.dp))
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Unified frosted-glass top-right toolbar (never overlaps lyrics lines)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.38f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                        .padding(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            track?.title.orEmpty(),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            track?.let { "${it.displayArtist} · ${it.displayAlbum}" }.orEmpty(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.78f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (track != null) {
-                        SpotifyAddCircleButton(
-                            saved = isTrackLiked,
-                            onClick = { container.toggleLike(track) },
-                            size = 24.dp,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-                BeatVisualizerCanvas(
-                    bars = spectrum,
-                    barColor = artPalette.accent,
-                    modifier = Modifier.fillMaxWidth().height(38.dp),
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(formatDuration(displayedPosMs), fontSize = 11.sp, color = Color.White.copy(alpha = 0.78f), modifier = Modifier.width(36.dp))
-                    SpotifySlimSlider(
-                        value = displayedFrac,
-                        enabled = snapshot.durationMs > 0L,
-                        onValueChange = { previewSeek = it },
-                        onValueChangeFinished = { frac ->
-                            previewSeek = null
-                            if (snapshot.durationMs > 0L) container.seekToMs((frac * snapshot.durationMs).toLong())
+                    FullscreenToolbarPill(
+                        text = "Караоке",
+                        icon = Icons.Default.Mic,
+                        active = karaokeState.isOn,
+                        loading = karaokeState.mode == KaraokeMode.PREPARING,
+                        enabled = track != null,
+                        statusDotColor = if (karaokeState.mode == KaraokeMode.AI) Color(0xFF1ED760) else null,
+                        trailingIcon = if (karaokeState.isOn) {
+                            if (showKaraokeMenu) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown
+                        } else null,
+                        onClick = {
+                            if (!karaokeState.isOn) {
+                                container.toggleKaraoke()
+                            } else {
+                                showKaraokeMenu = !showKaraokeMenu
+                            }
                         },
-                        modifier = Modifier.weight(1f),
                     )
-                    Text(formatDuration(snapshot.durationMs), fontSize = 11.sp, color = Color.White.copy(alpha = 0.78f), modifier = Modifier.width(36.dp))
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TransportToggleIcon(
-                        icon = Icons.Default.Shuffle,
-                        contentDescription = "Перемешать",
-                        active = queue.shuffleEnabled,
-                        onClick = { container.queueController.toggleShuffle() },
-                    )
-                    IconButton(onClick = container::skipPrevious) {
-                        Icon(Icons.Default.SkipPrevious, contentDescription = "Предыдущий", tint = Color.White, modifier = Modifier.size(32.dp))
+                    if (track != null && track.sourceType != com.music.spotui.desktop.domain.model.TrackSourceType.LOCAL) {
+                        FullscreenToolbarPill(
+                            text = "Клип",
+                            icon = Icons.Default.OndemandVideo,
+                            active = videoState.enabled,
+                            loading = videoState.status == VideoStatus.LOADING,
+                            statusDotColor = if (videoState.enabled && videoState.status == VideoStatus.PLAYING) Color(0xFF1ED760) else null,
+                            onClick = container::toggleMusicVideo,
+                        )
                     }
+                    AnimatedVisibility(
+                        visible = videoState.enabled,
+                        enter = fadeIn(tween(150)) + expandHorizontally(tween(180)),
+                        exit = fadeOut(tween(120)) + shrinkHorizontally(tween(150)),
+                    ) {
+                        FullscreenToolbarPill(
+                            text = if (showCinema) "Текст" else "Кинорежим",
+                            icon = if (showCinema) Icons.Default.Lyrics else Icons.Default.SmartDisplay,
+                            active = showCinema,
+                            onClick = { cinemaOnly = !cinemaOnly },
+                        )
+                    }
+                }
+                val closeInteraction = remember { MutableInteractionSource() }
+                val closeHovered by closeInteraction.collectIsHoveredAsState()
+                DesktopIconTooltip(text = "Закрыть (Esc)") {
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(artPalette.accent)
-                            .clickable { container.togglePlayPause() },
+                            .background(Color.Black.copy(alpha = if (closeHovered) 0.58f else 0.38f))
+                            .border(
+                                width = 1.dp,
+                                color = Color.White.copy(alpha = if (closeHovered) 0.24f else 0.14f),
+                                shape = CircleShape,
+                            )
+                            .hoverable(closeInteraction)
+                            .clickable(onClick = onClose),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Воспроизведение / Пауза",
-                            tint = Color.Black,
-                            modifier = Modifier.size(32.dp),
-                        )
-                    }
-                    IconButton(onClick = container::skipNext) {
-                        Icon(Icons.Default.SkipNext, contentDescription = "Следующий", tint = Color.White, modifier = Modifier.size(32.dp))
-                    }
-                    TransportToggleIcon(
-                        icon = if (queue.repeatMode == RepeatMode.TRACK) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                        contentDescription = "Повтор",
-                        active = queue.repeatMode != RepeatMode.OFF,
-                        onClick = { container.queueController.cycleRepeatMode() },
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                if (karaokeState.isOn) {
-                    KaraokeControlBar(
-                        state = karaokeState,
-                        onVocalLevelChange = container::setKaraokeVocalLevel,
-                        onDisable = container::toggleKaraoke,
-                        onDarkBackdrop = true,
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .clickable(enabled = track != null, onClick = container::toggleKaraoke)
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Default.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Text("AI Караоке", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             }
 
-            StudioLyricsView(
-                lyrics = lyrics,
-                loading = lyricsLoading,
-                positionMs = snapshot.positionMs,
-                fontScale = fontScale,
-                fullscreen = true,
-                transparentBackground = true,
-                accentOverride = artPalette.accent,
-                offsetNudgeMs = offsetNudgeMs,
-                onNudgeOffsetMs = container::nudgeLyricsOffsetMs,
-                onReloadLyrics = container::reloadCurrentLyrics,
-                onSeekMs = container::seekToMs,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (showCinema) {
+                    // Edge-to-edge cinema mode with centered floating translucent transport bar
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 32.dp, vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 920.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.Black.copy(alpha = 0.56f))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                                .padding(horizontal = 24.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            IsolatedProgressSliderRow(
+                                snapshotFlow = container.playbackSnapshot,
+                                trackKey = track?.id,
+                                onSeekMs = container::seekToMs,
+                                textColor = Color.White.copy(alpha = 0.8f),
+                                timeWidth = 38.dp,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        track?.title.orEmpty(),
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        track?.displayArtist.orEmpty(),
+                                        fontSize = 12.sp,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = container::skipPrevious) {
+                                        Icon(Icons.Default.SkipPrevious, contentDescription = "Предыдущий", tint = Color.White, modifier = Modifier.size(28.dp))
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(46.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White)
+                                            .clickable { container.togglePlayPause() },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = "Воспроизведение / Пауза",
+                                            tint = Color.Black,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                    }
+                                    IconButton(onClick = container::skipNext) {
+                                        Icon(Icons.Default.SkipNext, contentDescription = "Следующий", tint = Color.White, modifier = Modifier.size(28.dp))
+                                    }
+                                }
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                                    if (track != null) {
+                                        SpotifyAddCircleButton(
+                                            saved = isTrackLiked,
+                                            onClick = { container.toggleLike(track) },
+                                            size = 22.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 1280.dp)
+                            .fillMaxSize()
+                            .padding(horizontal = 48.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(56.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.width(360.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            StyledTrackArtwork(
+                                artworkPath = track?.artworkPath,
+                                artworkUrl = track?.artworkUrl,
+                                coverShape = coverShape,
+                                isPlaying = isPlaying,
+                                roundedCorner = LocalSpotishitStyle.current.cardRadius.coerceAtLeast(4.dp),
+                                shadowElevation = 28.dp,
+                                glowColor = artPalette.accent,
+                                showRim = true,
+                                modifier = Modifier.size(320.dp),
+                            )
+                            Spacer(Modifier.height(22.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val metaShadow = Shadow(
+                                        color = Color.Black.copy(alpha = 0.70f),
+                                        offset = Offset(0f, 2f),
+                                        blurRadius = 8f,
+                                    )
+                                    Text(
+                                        track?.title.orEmpty(),
+                                        style = MaterialTheme.typography.headlineSmall.copy(shadow = metaShadow),
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val subtitleLine = track?.let { t ->
+                                        val albumPart = t.displayAlbum.takeIf {
+                                            it.isNotBlank() && !it.equals("Unknown Album", ignoreCase = true)
+                                        }
+                                        listOfNotNull(t.displayArtist.takeIf { it.isNotBlank() }, albumPart).joinToString(" · ")
+                                    }.orEmpty()
+                                    if (subtitleLine.isNotEmpty()) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            subtitleLine,
+                                            style = MaterialTheme.typography.bodyMedium.copy(shadow = metaShadow),
+                                            color = Color.White.copy(alpha = 0.78f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (track != null) {
+                                    SpotifyAddCircleButton(
+                                        saved = isTrackLiked,
+                                        onClick = { container.toggleLike(track) },
+                                        size = 24.dp,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            IsolatedBeatVisualizer(
+                                spectrumFlow = container.spectrumBars,
+                                barColor = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.fillMaxWidth().height(34.dp),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            IsolatedProgressSliderRow(
+                                snapshotFlow = container.playbackSnapshot,
+                                trackKey = track?.id,
+                                onSeekMs = container::seekToMs,
+                                textColor = Color.White.copy(alpha = 0.78f),
+                                timeWidth = 36.dp,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TransportToggleIcon(
+                                    icon = Icons.Default.Shuffle,
+                                    contentDescription = "Перемешать",
+                                    active = queue.shuffleEnabled,
+                                    onClick = { container.queueController.toggleShuffle() },
+                                )
+                                IconButton(onClick = container::skipPrevious) {
+                                    Icon(Icons.Default.SkipPrevious, contentDescription = "Предыдущий", tint = Color.White, modifier = Modifier.size(32.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White)
+                                        .clickable { container.togglePlayPause() },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Воспроизведение / Пауза",
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(32.dp),
+                                    )
+                                }
+                                IconButton(onClick = container::skipNext) {
+                                    Icon(Icons.Default.SkipNext, contentDescription = "Следующий", tint = Color.White, modifier = Modifier.size(32.dp))
+                                }
+                                TransportToggleIcon(
+                                    icon = if (queue.repeatMode == RepeatMode.TRACK) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                    contentDescription = "Повтор",
+                                    active = queue.repeatMode != RepeatMode.OFF,
+                                    onClick = { container.queueController.cycleRepeatMode() },
+                                )
+                            }
+                        }
+
+                        StudioLyricsView(
+                            lyrics = lyrics,
+                            loading = lyricsLoading,
+                            playbackSnapshotFlow = container.playbackSnapshot,
+                            fontScale = fontScale,
+                            fullscreen = true,
+                            karaokeMode = karaokeState.isOn,
+                            transparentBackground = true,
+                            accentOverride = Color.White,
+                            offsetNudgeMs = offsetNudgeMs,
+                            onNudgeOffsetMs = container::nudgeLyricsOffsetMs,
+                            onReloadLyrics = container::reloadCurrentLyrics,
+                            onSeekMs = container::seekToMs,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Click-outside scrim + floating Karaoke popover anchored beneath the top-right toolbar
+        if (showKaraokeMenu && karaokeState.isOn) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { showKaraokeMenu = false },
+                    ),
+            )
+        }
+        AnimatedVisibility(
+            visible = showKaraokeMenu && karaokeState.isOn,
+            enter = fadeIn(tween(150)) + expandVertically(expandFrom = Alignment.Top, animationSpec = tween(180)),
+            exit = fadeOut(tween(120)) + shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(140)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 64.dp, end = 24.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(336.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                KaraokeControlBar(
+                    state = karaokeState,
+                    onVocalLevelChange = container::setKaraokeVocalLevel,
+                    onDisable = {
+                        showKaraokeMenu = false
+                        container.toggleKaraoke()
+                    },
+                    onDarkBackdrop = true,
+                    elevatedPopover = true,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenToolbarPill(
+    text: String,
+    icon: ImageVector,
+    active: Boolean,
+    loading: Boolean = false,
+    enabled: Boolean = true,
+    statusDotColor: Color? = null,
+    trailingIcon: ImageVector? = null,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val targetBg = when {
+        active -> Color.White
+        hovered && enabled -> Color.White.copy(alpha = 0.14f)
+        else -> Color.Transparent
+    }
+    val targetFg = when {
+        active -> Color(0xFF121212)
+        enabled -> Color.White.copy(alpha = 0.90f)
+        else -> Color.White.copy(alpha = 0.38f)
+    }
+    val bg by animateColorAsState(targetValue = targetBg, animationSpec = tween(durationMillis = 160))
+    val fg by animateColorAsState(targetValue = targetFg, animationSpec = tween(durationMillis = 160))
+
+    Row(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .hoverable(interactionSource, enabled = enabled)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                color = fg,
+                strokeWidth = 1.8.dp,
+                modifier = Modifier.size(13.dp),
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+        )
+        if (!loading && statusDotColor != null) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(statusDotColor),
+            )
+        }
+        if (trailingIcon != null) {
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = null,
+                tint = fg.copy(alpha = 0.8f),
+                modifier = Modifier.size(16.dp),
             )
         }
     }
+}
+
+@Composable
+private fun IsolatedProgressSliderRow(
+    snapshotFlow: kotlinx.coroutines.flow.StateFlow<PlaybackSnapshot>,
+    trackKey: String?,
+    onSeekMs: (Long) -> Unit,
+    textColor: Color,
+    timeWidth: androidx.compose.ui.unit.Dp,
+) {
+    val snapshot by snapshotFlow.collectAsState()
+    var previewSeek by remember(trackKey) { mutableStateOf<Float?>(null) }
+    val displayedFrac = previewSeek ?: snapshot.progressFraction
+    val displayedPosMs = previewSeek
+        ?.takeIf { snapshot.durationMs > 0L }
+        ?.let { (it * snapshot.durationMs).toLong() }
+        ?: snapshot.positionMs
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = formatDuration(displayedPosMs),
+            fontSize = 11.sp,
+            color = textColor,
+            modifier = Modifier.width(timeWidth),
+        )
+        SpotifySlimSlider(
+            value = displayedFrac,
+            enabled = snapshot.durationMs > 0L,
+            onValueChange = { previewSeek = it },
+            onValueChangeFinished = { frac ->
+                previewSeek = null
+                if (snapshot.durationMs > 0L) onSeekMs((frac * snapshot.durationMs).toLong())
+            },
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = formatDuration(snapshot.durationMs),
+            fontSize = 11.sp,
+            color = textColor,
+            modifier = Modifier.width(timeWidth),
+        )
+    }
+}
+
+@Composable
+private fun IsolatedBeatVisualizer(
+    spectrumFlow: kotlinx.coroutines.flow.StateFlow<FloatArray>,
+    barColor: Color? = null,
+    modifier: Modifier = Modifier,
+) {
+    val bars by spectrumFlow.collectAsState()
+    BeatVisualizerCanvas(bars = bars, barColor = barColor, modifier = modifier)
 }
 
 @Composable
@@ -2339,22 +2952,62 @@ private fun BeatVisualizerCanvas(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpotishitPalette.current
+    val activeSkin = LocalSpotishitSkin.current
     val resolvedColor = barColor ?: palette.accent
+    val peaks = remember(bars.size) { FloatArray(bars.size) }
+
     Canvas(modifier = modifier) {
         if (bars.isEmpty()) return@Canvas
         val count = bars.size
-        val gap = 3f
-        val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
-        for (i in 0 until count) {
-            val h = (bars[i].coerceIn(0.06f, 1f) * size.height)
-            val x = i * (barWidth + gap)
-            val y = size.height - h
-            drawRoundRect(
-                color = resolvedColor.copy(alpha = 0.88f),
-                topLeft = Offset(x, y),
-                size = Size(barWidth, h),
-                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-            )
+        if (activeSkin != null && activeSkin.winampLedVisualizer && activeSkin.visualizerColors.isNotEmpty()) {
+            val ledColors = activeSkin.visualizerColors
+            val peakColor = activeSkin.visualizerPeakColor ?: Color.White
+            val gapX = 2f
+            val barWidth = ((size.width - gapX * (count - 1)) / count).coerceAtLeast(2f)
+            val segments = 12
+            val gapY = 2f
+            val segHeight = ((size.height - gapY * (segments - 1)) / segments).coerceAtLeast(1.5f)
+            for (i in 0 until count) {
+                val level = bars[i].coerceIn(0f, 1f)
+                val lit = (level * segments).toInt().coerceIn(0, segments)
+                val prevPeak = peaks[i]
+                val nextPeak = if (level >= prevPeak) level else (prevPeak - 0.025f).coerceAtLeast(0f)
+                peaks[i] = nextPeak
+                val x = i * (barWidth + gapX)
+                for (s in 0 until lit) {
+                    val colorIdx = ((s.toFloat() / (segments - 1).coerceAtLeast(1)) * (ledColors.lastIndex)).toInt()
+                        .coerceIn(0, ledColors.lastIndex)
+                    val y = size.height - (s + 1) * segHeight - s * gapY
+                    drawRect(
+                        color = ledColors[colorIdx],
+                        topLeft = Offset(x, y),
+                        size = Size(barWidth, segHeight),
+                    )
+                }
+                val peakSeg = (nextPeak * segments).toInt().coerceIn(0, segments - 1)
+                if (nextPeak > 0.05f) {
+                    val py = size.height - (peakSeg + 1) * segHeight - peakSeg * gapY
+                    drawRect(
+                        color = peakColor,
+                        topLeft = Offset(x, py),
+                        size = Size(barWidth, segHeight),
+                    )
+                }
+            }
+        } else {
+            val gap = 3f
+            val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
+            for (i in 0 until count) {
+                val h = (bars[i].coerceIn(0.06f, 1f) * size.height)
+                val x = i * (barWidth + gap)
+                val y = size.height - h
+                drawRoundRect(
+                    color = resolvedColor.copy(alpha = 0.88f),
+                    topLeft = Offset(x, y),
+                    size = Size(barWidth, h),
+                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                )
+            }
         }
     }
 }

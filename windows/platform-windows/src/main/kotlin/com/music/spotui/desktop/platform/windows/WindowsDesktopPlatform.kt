@@ -77,8 +77,10 @@ class WindowsDesktopPlatform : DesktopPlatform {
     private val lastPopupTriggerMs = AtomicLong(0L)
     private val mediaKeysEnabled = AtomicBoolean(true)
     private val hotkeyThreadRunning = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
     private var hotkeyThread: Thread? = null
     private var hotkeyThreadId: Int = 0
+    private var shutdownHook: Thread? = null
 
     private val smtc = WindowsSmtcController(
         onMediaAction = { action -> callbacks?.onMediaKey(action) },
@@ -127,6 +129,16 @@ class WindowsDesktopPlatform : DesktopPlatform {
             }
             tray.add(icon)
             trayIcon = icon
+            val hook = Thread({
+                trayIcon?.let { active ->
+                    runCatching { SystemTray.getSystemTray().remove(active) }
+                }
+                trayIcon = null
+            }, "spotishit-tray-cleanup")
+            runCatching {
+                Runtime.getRuntime().addShutdownHook(hook)
+                shutdownHook = hook
+            }
         }
     }
 
@@ -324,6 +336,11 @@ class WindowsDesktopPlatform : DesktopPlatform {
     }
 
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        shutdownHook?.let { hook ->
+            runCatching { Runtime.getRuntime().removeShutdownHook(hook) }
+        }
+        shutdownHook = null
         runCatching { toastController.close() }
         runCatching { smtc.close() }
         hotkeyThreadRunning.set(false)
@@ -341,6 +358,7 @@ class WindowsDesktopPlatform : DesktopPlatform {
     companion object {
         private const val RUN_KEY_PATH = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
         private const val RUN_VALUE_NAME = "Spotishit"
+        private const val INTERNET_SETTINGS_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
 
         private const val HOTKEY_PLAY_PAUSE = 1001
         private const val HOTKEY_NEXT = 1002
@@ -357,6 +375,42 @@ class WindowsDesktopPlatform : DesktopPlatform {
 
         fun prepareProcessIdentityStatic(appDataDir: File) {
             WindowsAppIdentity.ensureRegistered(appDataDir)
+        }
+
+        /**
+         * Reads the current Windows system proxy configuration from `HKCU\...\Internet Settings`.
+         * Returns `Triple(enabled, proxyServer, proxyOverride)` or `null` if unavailable.
+         */
+        fun readWindowsSystemProxy(): Triple<Boolean, String, String>? {
+            if (!isWindowsOs()) return null
+            return runCatching {
+                val enabled = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, INTERNET_SETTINGS_KEY, "ProxyEnable")) {
+                    Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, INTERNET_SETTINGS_KEY, "ProxyEnable") == 1
+                } else false
+                val server = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, INTERNET_SETTINGS_KEY, "ProxyServer")) {
+                    Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, INTERNET_SETTINGS_KEY, "ProxyServer").orEmpty()
+                } else ""
+                val override = if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, INTERNET_SETTINGS_KEY, "ProxyOverride")) {
+                    Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, INTERNET_SETTINGS_KEY, "ProxyOverride").orEmpty()
+                } else ""
+                Triple(enabled, server, override)
+            }.getOrNull()
+        }
+
+        /**
+         * Detects the user's default Windows HTTPS browser ProgId (e.g. `ChromeHTML`, `MSEdgeHTM`,
+         * `BraveHTML`, `YandexBrowserHTML`, `OperaStable`, `VivaldiHTM`).
+         */
+        fun detectDefaultBrowserProgId(): String? {
+            if (!isWindowsOs()) return null
+            val key = "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice"
+            return runCatching {
+                if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, key, "ProgId")) {
+                    Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, key, "ProgId")
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                } else null
+            }.getOrNull()
         }
     }
 }

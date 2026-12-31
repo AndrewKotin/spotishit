@@ -32,6 +32,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
@@ -64,16 +66,23 @@ import com.music.spotui.desktop.domain.model.AudioQualityTier
 import com.music.spotui.desktop.domain.model.CoverShape
 import com.music.spotui.desktop.domain.model.LookStyle
 import com.music.spotui.desktop.domain.model.PlayerBackdropStyle
+import com.music.spotui.desktop.domain.model.ProxyMode
 import com.music.spotui.desktop.domain.model.ThemePreset
+import com.music.spotui.desktop.domain.net.DesktopProxyManager
 import com.music.spotui.desktop.state.AppContainer
 import com.music.spotui.desktop.state.CURRENT_APP_VERSION
 import com.music.spotui.desktop.state.FfmpegStatus
 import com.music.spotui.desktop.state.GITHUB_REPO_URL
 import com.music.spotui.desktop.state.UpdateCheckState
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
+import com.music.spotui.desktop.theme.LocalSpotishitStyle
+import com.music.spotui.desktop.theme.LoadedSkin
+import com.music.spotui.desktop.ui.components.AdaptiveMeshBackdrop
 import com.music.spotui.desktop.ui.components.SpotifyPillChip
 import com.music.spotui.desktop.ui.components.SpotifySlimSlider
+import com.music.spotui.desktop.ui.components.rememberArtworkPalette
 import com.music.spotui.desktop.ui.components.trackTextInputFocus
+import com.music.spotui.desktop.ui.shell.StyledTrackArtwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.awt.Desktop
@@ -317,7 +326,11 @@ fun ExtensionsScreen(container: AppContainer) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(container: AppContainer) {
+fun SettingsScreen(
+    container: AppContainer,
+    onOpenStreamingServices: () -> Unit = {},
+    onOpenGoogleDrive: () -> Unit = {},
+) {
     val settings by container.settingsRepository.settings.collectAsState()
     val palette = LocalSpotishitPalette.current
     var cacheStats by remember(settings.cacheLimitMb) { mutableStateOf(container.smartCache.stats()) }
@@ -381,7 +394,74 @@ fun SettingsScreen(container: AppContainer) {
                     )
                 }
             }
+            Spacer(Modifier.height(16.dp))
+            Text("Предпросмотр", fontSize = 12.sp, color = palette.textSecondary, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(8.dp))
+            val previewTrack by container.currentTrack.collectAsState()
+            val previewPalette = rememberArtworkPalette(
+                artworkPath = previewTrack?.artworkPath,
+                artworkUrl = previewTrack?.artworkUrl,
+            )
+            val uiStyle = LocalSpotishitStyle.current
+            AdaptiveMeshBackdrop(
+                artworkPalette = previewPalette,
+                style = settings.playerBackdropStyle,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .clip(RoundedCornerShape(uiStyle.cardRadius))
+                    .border(
+                        width = 1.dp,
+                        color = if (uiStyle.isGlass) Color.White.copy(alpha = 0.18f) else palette.outline,
+                        shape = RoundedCornerShape(uiStyle.cardRadius),
+                    ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.CenterStart)
+                        .padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    StyledTrackArtwork(
+                        artworkPath = previewTrack?.artworkPath,
+                        artworkUrl = previewTrack?.artworkUrl,
+                        coverShape = settings.coverShape,
+                        isPlaying = true,
+                        roundedCorner = uiStyle.artworkRadius,
+                        shadowElevation = 12.dp,
+                        showRim = true,
+                        modifier = Modifier.size(76.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = previewTrack?.title ?: "Spotishit Preview",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "${settings.themePreset.displayName} · ${settings.lookStyle.displayName}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.80f),
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "${settings.coverShape.displayName} · ${settings.playerBackdropStyle.displayName}",
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.62f),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
+
+        // Скины (Winamp & Custom)
+        SkinsSettingsCard(container)
 
         // Локальные папки с музыкой
         StudioCard(
@@ -425,10 +505,10 @@ fun SettingsScreen(container: AppContainer) {
             val ratio = (usedMb / limitMb.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         "Аудио: %.1f МБ / %d МБ (%d файл.)".format(usedMb, limitMb, cacheStats.entryCount),
                         color = palette.textPrimary,
@@ -473,13 +553,47 @@ fun SettingsScreen(container: AppContainer) {
             }
             Spacer(Modifier.height(4.dp))
             SpotifySlimSlider(
-                value = ((limitMb - 256f) / (8192f - 256f)).coerceIn(0f, 1f),
+                value = ((limitMb - 500f) / (10_000f - 500f)).coerceIn(0f, 1f),
                 onValueChange = { frac ->
-                    val mb = 256f + frac * (8192f - 256f)
-                    container.updateSettings { it.copy(cacheLimitMb = (mb / 128f).roundToInt() * 128) }
+                    val mb = 500f + frac * (10_000f - 500f)
+                    val snapped = ((mb / 500f).roundToInt() * 500).coerceIn(500, 10_000)
+                    if (snapped != limitMb) {
+                        container.updateSettings { it.copy(cacheLimitMb = snapped) }
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SpotifyPillChip(
+                    label = "−500 МБ",
+                    selected = false,
+                    onClick = {
+                        val next = (((limitMb - 1) / 500) * 500).coerceIn(500, 10_000)
+                        if (next != limitMb) container.updateSettings { it.copy(cacheLimitMb = next) }
+                    },
+                )
+                SpotifyPillChip(
+                    label = "+500 МБ",
+                    selected = false,
+                    onClick = {
+                        val next = (((limitMb / 500) + 1) * 500).coerceIn(500, 10_000)
+                        if (next != limitMb) container.updateSettings { it.copy(cacheLimitMb = next) }
+                    },
+                )
+                listOf(500, 1000, 2000, 5000, 10000).forEach { presetMb ->
+                    SpotifyPillChip(
+                        label = "$presetMb МБ",
+                        selected = limitMb == presetMb,
+                        onClick = {
+                            if (presetMb != limitMb) container.updateSettings { it.copy(cacheLimitMb = presetMb) }
+                        },
+                    )
+                }
+            }
 
             Spacer(Modifier.height(14.dp))
             Text("Предпочтительное качество расширений", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -504,6 +618,9 @@ fun SettingsScreen(container: AppContainer) {
                 },
             )
         }
+
+        // Нейроанализ музыки (Discogs-EffNet ONNX)
+        AudioProfileSettingsCard(container)
 
         // Устройство вывода звука
         AudioOutputDeviceCard(container)
@@ -669,6 +786,86 @@ fun SettingsScreen(container: AppContainer) {
             }
         }
 
+        // Сеть и прокси
+        StudioCard(title = "Сеть и прокси") {
+            var proxyDraft by remember(settings.manualProxyUrl) { mutableStateOf(settings.manualProxyUrl) }
+            var proxyStatusTick by remember { mutableStateOf(0) }
+            val proxyStatus = remember(settings.proxyMode, settings.manualProxyUrl, proxyStatusTick) {
+                DesktopProxyManager.describeActiveStatus()
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ProxyMode.entries.forEach { mode ->
+                    SpotifyPillChip(
+                        label = mode.displayName,
+                        selected = settings.proxyMode == mode,
+                        onClick = {
+                            container.updateSettings { it.copy(proxyMode = mode) }
+                            proxyStatusTick++
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = proxyStatus,
+                    color = if (proxyStatus.contains("прямое", ignoreCase = true) || proxyStatus.contains("не задан", ignoreCase = true)) {
+                        palette.textSecondary
+                    } else palette.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                SpotifyOutlinedPillButton(
+                    text = "Обновить",
+                    icon = Icons.Default.Refresh,
+                    onClick = {
+                        DesktopProxyManager.invalidateCache()
+                        proxyStatusTick++
+                        container.showToast(DesktopProxyManager.describeActiveStatus())
+                    },
+                )
+            }
+            if (settings.proxyMode == ProxyMode.MANUAL) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = proxyDraft,
+                        onValueChange = { proxyDraft = it },
+                        label = { Text("Адрес прокси (http://127.0.0.1:10809 или socks5://127.0.0.1:10808)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).trackTextInputFocus(),
+                    )
+                    SpotifyPrimaryPillButton(
+                        text = "Сохранить",
+                        onClick = {
+                            container.updateSettings { it.copy(manualProxyUrl = proxyDraft.trim()) }
+                            proxyStatusTick++
+                            container.showToast("Настройки прокси сохранены")
+                        },
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "HTTP-прокси (например, http://127.0.0.1:10809 для v2RayTun / v2rayN) работает одновременно для YouTube API и аудио/видео потоков FFmpeg.",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+
         // Декодер (FFmpeg) и резервная копия
         StudioCard(title = "Декодер (FFmpeg) и резервная копия") {
             val ffmpegStatus by container.ffmpegBootstrap.status.collectAsState()
@@ -769,6 +966,79 @@ fun SettingsScreen(container: AppContainer) {
             }
         }
 
+        // Стриминговые сервисы
+        StudioCard(title = "Стриминговые сервисы") {
+            val authState by container.spotifyAuthState.collectAsState()
+            val servicesState by container.streamingServices.state.collectAsState()
+            val connectedNames = buildList {
+                if (authState.isSignedIn) add("Spotify")
+                servicesState.sessions.keys.forEach { add(it.displayName) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (connectedNames.isNotEmpty()) {
+                            "Подключено: ${connectedNames.joinToString(", ")}"
+                        } else {
+                            "Подключите Spotify, YouTube Music, Apple Music, Tidal, Deezer, Jellyfin, Plex, Subsonic или SoundCloud"
+                        },
+                        color = if (connectedNames.isNotEmpty()) palette.accent else palette.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                    Text(
+                        text = "Вход через браузер в 1 клик — без ручного копирования cookie.",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                SpotifyOutlinedPillButton(
+                    text = "Открыть сервисы",
+                    onClick = onOpenStreamingServices,
+                )
+            }
+        }
+
+        // Google Диск
+        StudioCard(title = "Google Диск") {
+            val driveState by container.googleDrive.state.collectAsState()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                    val statusText = when {
+                        driveState.connected -> {
+                            val acc = driveState.account?.email?.takeIf { it.isNotBlank() } ?: "Подключено"
+                            "$acc · Бэкапов: ${driveState.backups.size} · Треков: ${driveState.cloudSongs.size}"
+                        }
+                        else -> "Не подключено — облачные бэкапы и синхронизация треков с Android"
+                    }
+                    Text(
+                        if (driveState.connected) "Аккаунт подключён" else "Облачная синхронизация",
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        statusText,
+                        color = if (driveState.connected) palette.accent else palette.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                SpotifyOutlinedPillButton(
+                    text = "Открыть Google Диск",
+                    icon = Icons.Default.Cloud,
+                    onClick = onOpenGoogleDrive,
+                )
+            }
+        }
+
         // О программе и обновления
         StudioCard(title = "О программе и обновления") {
             val updateState by container.updateChecker.state.collectAsState()
@@ -828,10 +1098,11 @@ internal fun SpotifyPrimaryPillButton(
     enabled: Boolean = true,
 ) {
     val palette = LocalSpotishitPalette.current
+    val btnShape = RoundedCornerShape(LocalSpotishitStyle.current.controlRadius)
     val fg = if (enabled) (if (palette.isDark) Color.Black else Color.White) else palette.textSecondary.copy(alpha = 0.5f)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(btnShape)
             .background(if (enabled) palette.accent else palette.surfaceSoft)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp),
@@ -846,6 +1117,8 @@ internal fun SpotifyPrimaryPillButton(
                 color = fg,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -859,11 +1132,12 @@ internal fun SpotifyOutlinedPillButton(
     textColor: Color? = null,
 ) {
     val palette = LocalSpotishitPalette.current
+    val btnShape = RoundedCornerShape(LocalSpotishitStyle.current.controlRadius)
     val resolvedColor = textColor ?: palette.textPrimary
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .border(1.dp, palette.outline, RoundedCornerShape(50))
+            .clip(btnShape)
+            .border(1.dp, palette.outline, btnShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
@@ -872,7 +1146,14 @@ internal fun SpotifyOutlinedPillButton(
             if (icon != null) {
                 Icon(icon, contentDescription = null, tint = resolvedColor, modifier = Modifier.size(16.dp))
             }
-            Text(text = text, color = resolvedColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = text,
+                color = resolvedColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }
@@ -1042,6 +1323,300 @@ private fun ScrobblingSettingsCard(container: AppContainer) {
                     text = "Отправить сейчас",
                     onClick = { container.scope.launch { container.scrobbler.flushNow() } },
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkinsSettingsCard(container: AppContainer) {
+    val palette = LocalSpotishitPalette.current
+    val style = LocalSpotishitStyle.current
+    val settings by container.settingsRepository.settings.collectAsState()
+    val skins by container.skinManager.skins.collectAsState()
+
+    StudioCard(title = "Скины (Winamp & Custom)") {
+        Text(
+            "Натяните готовый ретро/мем-скин, импортируйте классический архив Winamp (.wsz) или создайте свой скин (skin.json + wallpaper.png + player_bar.png).",
+            color = palette.textSecondary,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SpotifyPrimaryPillButton(
+                text = "Импорт .wsz / .zip",
+                icon = Icons.Default.Add,
+                onClick = {
+                    container.scope.launch(Dispatchers.IO) {
+                        val file = container.platform.pickFile(
+                            title = "Выберите скин Winamp (.wsz) или Spotishit (.zip)",
+                            filterDescription = "Скины (.wsz, .zip, .spz)",
+                            extensions = listOf("wsz", "zip", "spz"),
+                        ) ?: return@launch
+                        container.skinManager.importArchive(file)
+                            .onSuccess { loaded ->
+                                container.updateSettings { it.copy(activeSkinId = loaded.id) }
+                                container.showToast("Скин «${loaded.manifest.name}» загружен и применён!")
+                            }
+                            .onFailure { err ->
+                                container.showToast("Ошибка импорта скина: ${err.message}")
+                            }
+                    }
+                },
+            )
+            SpotifyOutlinedPillButton(
+                text = "Создать свой скин",
+                icon = Icons.Default.FolderOpen,
+                onClick = {
+                    container.skinManager.createTemplateSkin()
+                        .onSuccess { created ->
+                            container.updateSettings { it.copy(activeSkinId = created.id) }
+                            created.directory?.let { dir ->
+                                runCatching { if (Desktop.isDesktopSupported()) Desktop.getDesktop().open(dir) }
+                            }
+                            container.showToast("Создан шаблон «${created.manifest.name}» — добавьте wallpaper.png!")
+                        }
+                        .onFailure { err ->
+                            container.showToast("Ошибка создания шаблона: ${err.message}")
+                        }
+                },
+            )
+            SpotifyOutlinedPillButton(
+                text = "Папка скинов",
+                icon = Icons.Default.OpenInBrowser,
+                onClick = {
+                    runCatching {
+                        container.skinManager.skinsDir.mkdirs()
+                        if (Desktop.isDesktopSupported()) Desktop.getDesktop().open(container.skinManager.skinsDir)
+                    }
+                },
+            )
+            SpotifyOutlinedPillButton(
+                text = "Обновить",
+                icon = Icons.Default.Refresh,
+                onClick = {
+                    container.skinManager.reload()
+                    container.showToast("Список скинов обновлён")
+                },
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val defaultSelected = settings.activeSkinId == null
+            Box(
+                modifier = Modifier
+                    .width(220.dp)
+                    .clip(RoundedCornerShape(style.cardRadius))
+                    .background(palette.surface)
+                    .border(
+                        width = if (defaultSelected) 2.dp else 1.dp,
+                        color = if (defaultSelected) palette.accent else palette.outline,
+                        shape = RoundedCornerShape(style.cardRadius),
+                    )
+                    .clickable { container.updateSettings { it.copy(activeSkinId = null) } }
+                    .padding(12.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(palette.background, palette.surface, palette.accent, palette.textPrimary).forEach { c ->
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(c)
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(4.dp)),
+                            )
+                        }
+                    }
+                    Text("Стандартная тема", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                    Text("Использует настройки из блока «Оформление»", fontSize = 11.sp, color = palette.textSecondary, maxLines = 2)
+                }
+            }
+            skins.forEach { skin ->
+                SkinPreviewCard(
+                    skin = skin,
+                    selected = settings.activeSkinId == skin.id,
+                    onSelect = { container.updateSettings { it.copy(activeSkinId = skin.id) } },
+                    onDelete = if (!skin.isBuiltIn) {
+                        {
+                            if (settings.activeSkinId == skin.id) {
+                                container.updateSettings { it.copy(activeSkinId = null) }
+                            }
+                            if (container.skinManager.deleteSkin(skin.id)) {
+                                container.showToast("Скин «${skin.manifest.name}» удалён")
+                            }
+                        }
+                    } else null,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkinPreviewCard(
+    skin: LoadedSkin,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    val palette = LocalSpotishitPalette.current
+    val style = LocalSpotishitStyle.current
+    val cardShape = RoundedCornerShape(style.cardRadius)
+    val badge = when {
+        skin.isWinampWsz -> "Winamp .wsz"
+        skin.isBuiltIn -> "Встроенный"
+        else -> "Свой"
+    }
+    Box(
+        modifier = Modifier
+            .width(220.dp)
+            .clip(cardShape)
+            .background(skin.palette.surface)
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) palette.accent else skin.palette.outline,
+                shape = cardShape,
+            )
+            .clickable(onClick = onSelect)
+            .padding(12.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(skin.palette.background, skin.palette.surfaceRaised, skin.palette.accent, skin.palette.textPrimary).forEach { c ->
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(c)
+                                .border(0.5.dp, Color.Gray.copy(alpha = 0.45f), RoundedCornerShape(4.dp)),
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = badge,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = skin.palette.textPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(skin.palette.surfaceRaised)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                    if (onDelete != null) {
+                        IconButton(onClick = onDelete, modifier = Modifier.size(18.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Удалить скин", tint = skin.palette.textSecondary, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                }
+            }
+            Text(
+                text = skin.manifest.name,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = skin.palette.textPrimary,
+                maxLines = 1,
+            )
+            Text(
+                text = skin.manifest.description.ifBlank { "Автор: ${skin.manifest.author}" },
+                fontSize = 11.sp,
+                color = skin.palette.textSecondary,
+                maxLines = 2,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AudioProfileSettingsCard(container: AppContainer) {
+    val palette = LocalSpotishitPalette.current
+    val modelState by container.audioProfileModelState.collectAsState()
+    val workerState by container.audioProfileWorkerState.collectAsState()
+    val profileCount by container.audioProfileCount.collectAsState()
+    val status = modelState.status
+    val mbOnDisk = modelState.totalBytesOnDisk / (1024.0 * 1024.0)
+
+    StudioCard(title = "Нейроанализ музыки (Discogs-EffNet ONNX)") {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val statusText = when (status) {
+                com.music.spotui.desktop.audio.profile.AudioProfileModelStatus.NOT_DOWNLOADED ->
+                    "Модели не загружены (${modelState.downloadedFiles}/${modelState.totalFiles}) — скачайте пакет для подбора по звуку, настроению и переходам."
+                com.music.spotui.desktop.audio.profile.AudioProfileModelStatus.DOWNLOADING ->
+                    "Загрузка ${modelState.currentFile} (${modelState.downloadedFiles}/${modelState.totalFiles}) · %.1f МБ".format(mbOnDisk)
+                com.music.spotui.desktop.audio.profile.AudioProfileModelStatus.READY ->
+                    "Готово (1280-dim эмбеддинги + 9 классификаторов + 56 Jamendo-тем) · %.1f МБ · Проанализировано: %d трек.".format(mbOnDisk, profileCount)
+                com.music.spotui.desktop.audio.profile.AudioProfileModelStatus.ERROR ->
+                    "Ошибка загрузки: ${modelState.errorMessage ?: "неизвестная ошибка"}"
+            }
+            Text(statusText, color = palette.textSecondary, fontSize = 12.sp)
+
+            if (status == com.music.spotui.desktop.audio.profile.AudioProfileModelStatus.DOWNLOADING) {
+                LinearProgressIndicator(
+                    progress = { modelState.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                    color = palette.accent,
+                    trackColor = Color(0xFF3A3A3A),
+                )
+            }
+
+            if (workerState.running) {
+                val frac = if (workerState.total > 0) workerState.done.toFloat() / workerState.total.toFloat() else 0f
+                Text(
+                    "Анализ: ${workerState.done}/${workerState.total}${if (workerState.currentTrackTitle.isNotBlank()) " · ${workerState.currentTrackTitle}" else ""}",
+                    color = palette.textPrimary,
+                    fontSize = 12.sp,
+                )
+                LinearProgressIndicator(
+                    progress = { frac.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                    color = palette.accent,
+                    trackColor = Color(0xFF3A3A3A),
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (status) {
+                    com.music.spotui.desktop.audio.profile.AudioProfileModelStatus.READY -> {
+                        if (workerState.running) {
+                            SpotifyOutlinedPillButton(
+                                text = "Остановить",
+                                onClick = container::cancelAudioProfileScan,
+                            )
+                        } else {
+                            SpotifyPrimaryPillButton(
+                                text = "Проанализировать медиатеку",
+                                onClick = container::scanLibraryAudioProfiles,
+                            )
+                        }
+                        SpotifyOutlinedPillButton(
+                            text = "Удалить модели",
+                            onClick = container::deleteAudioProfileModels,
+                        )
+                    }
+                    com.music.spotui.desktop.audio.profile.AudioProfileModelStatus.DOWNLOADING -> {
+                        SpotifyOutlinedPillButton(
+                            text = "Загрузка…",
+                            onClick = {},
+                        )
+                    }
+                    else -> {
+                        SpotifyPrimaryPillButton(
+                            text = "Скачать модели (~25 МБ)",
+                            onClick = container::downloadAudioProfileModels,
+                        )
+                    }
+                }
             }
         }
     }

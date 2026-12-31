@@ -10,6 +10,10 @@
  */
 
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
@@ -42,11 +46,21 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.music.spotui.desktop.MainKt"
+        jvmArgs(
+            "-Djava.net.useSystemProxies=true",
+            "-XX:+UseG1GC",
+            "-XX:MaxGCPauseMillis=25",
+            "-XX:MinHeapFreeRatio=15",
+            "-XX:MaxHeapFreeRatio=30",
+            "-XX:+UseStringDeduplication",
+            "-Xms64m",
+            "-Xmx512m",
+        )
 
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb, TargetFormat.Dmg)
             packageName = "Spotishit"
-            packageVersion = "1.2.0"
+            packageVersion = "1.3.0"
             description = "Spotishit Desktop - Open Music Player Framework"
             vendor = "Spotishit Contributors"
             licenseFile.set(project.file("../../LICENSE"))
@@ -72,6 +86,76 @@ compose.desktop {
                 iconFile.set(project.file("src/main/resources/spotishit.ico"))
                 shortcut = true
                 perUserInstall = true
+            }
+        }
+    }
+}
+
+// Strip debug symbols (.pdb, 290+ MB) and non-Windows native libs from packaged JARs
+// on Windows builds so the portable ZIP and installer shrink by ~90 MB with zero runtime impact.
+tasks.matching { it.name == "createDistributable" }.configureEach {
+    doLast {
+        if (!System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) return@doLast
+        val appDir = layout.buildDirectory.dir("compose/binaries/main/app/Spotishit/app").get().asFile
+        if (!appDir.isDirectory) return@doLast
+
+        fun stripJar(jar: File, keepPredicate: (String) -> Boolean) {
+            val beforeBytes = jar.length()
+            val tmp = File(jar.parentFile, "${jar.name}.stripped")
+            var removed = 0
+            ZipFile(jar).use { zf ->
+                ZipOutputStream(tmp.outputStream().buffered()).use { zos ->
+                    val entries = zf.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (!keepPredicate(entry.name)) {
+                            removed++
+                            continue
+                        }
+                        val outEntry = ZipEntry(entry.name).apply { time = entry.time }
+                        zos.putNextEntry(outEntry)
+                        if (!entry.isDirectory) {
+                            zf.getInputStream(entry).use { it.copyTo(zos) }
+                        }
+                        zos.closeEntry()
+                    }
+                }
+            }
+            if (removed > 0 && tmp.length() < beforeBytes) {
+                val afterBytes = tmp.length()
+                if (jar.delete() && tmp.renameTo(jar)) {
+                    logger.lifecycle(
+                        "[optimize] Stripped $removed entries from ${jar.name}: " +
+                            "${"%.2f".format(beforeBytes / 1_048_576.0)} MB -> ${"%.2f".format(afterBytes / 1_048_576.0)} MB",
+                    )
+                } else {
+                    tmp.delete()
+                }
+            } else {
+                tmp.delete()
+            }
+        }
+
+        appDir.listFiles { f -> f.isFile && f.name.startsWith("onnxruntime-") && f.name.endsWith(".jar") }?.forEach { jar ->
+            stripJar(jar) { name ->
+                when {
+                    name.endsWith(".pdb", ignoreCase = true) -> false
+                    name.startsWith("ai/onnxruntime/native/") ->
+                        name == "ai/onnxruntime/native/" || name.startsWith("ai/onnxruntime/native/win-x64/")
+                    else -> true
+                }
+            }
+        }
+
+        appDir.listFiles { f -> f.isFile && f.name.startsWith("sqlite-jdbc-") && f.name.endsWith(".jar") }?.forEach { jar ->
+            stripJar(jar) { name ->
+                when {
+                    name.startsWith("org/sqlite/native/") ->
+                        name == "org/sqlite/native/" ||
+                            name == "org/sqlite/native/Windows/" ||
+                            name.startsWith("org/sqlite/native/Windows/x86_64/")
+                    else -> true
+                }
             }
         }
     }

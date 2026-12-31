@@ -18,6 +18,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +48,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -54,8 +56,10 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OndemandVideo
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -74,10 +78,15 @@ import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -88,13 +97,19 @@ import com.metrolist.spotify.models.SpotifyAlbum
 import com.music.spotui.desktop.audio.karaoke.KaraokeMode
 import com.music.spotui.desktop.audio.karaoke.KaraokeState
 import com.music.spotui.desktop.domain.model.CoverShape
+import com.music.spotui.desktop.domain.model.LookStyle
 import com.music.spotui.desktop.domain.model.LyricsDocument
 import com.music.spotui.desktop.domain.model.PlaybackSnapshot
 import com.music.spotui.desktop.domain.model.QueueState
 import com.music.spotui.desktop.domain.model.Track
+import com.music.spotui.desktop.domain.model.TrackSourceType
+import com.music.spotui.desktop.state.MusicVideoState
+import com.music.spotui.desktop.state.VideoStatus
 import com.music.spotui.desktop.streaming.SpotifyCatalogService.Companion.bestUrl
 import com.music.spotui.desktop.streaming.SpotifyCatalogService.Companion.toDesktopTrack
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
+import com.music.spotui.desktop.theme.LocalSpotishitStyle
+import com.music.spotui.desktop.theme.spotishitCardSurface
 import com.music.spotui.desktop.ui.components.ArtworkThumbnail
 import com.music.spotui.desktop.ui.components.SpotifyAddCircleButton
 import com.music.spotui.desktop.ui.components.SpotifySlimSlider
@@ -129,11 +144,16 @@ fun NowPlayingSidePanel(
     onOpenArtist: (String) -> Unit,
     onOpenAlbum: (String) -> Unit = {},
     onPlayArtistTrack: (Track) -> Unit = {},
+    onStartWaveForTrack: (Track) -> Unit = {},
+    onStartWaveForArtist: (String, String) -> Unit = { _, _ -> },
     onShareTrack: (Track) -> Unit = {},
     onOpenMeaning: () -> Unit = {},
     onJumpToBestPart: (() -> Unit)? = null,
     onOpenNerdStats: () -> Unit = {},
-    onOpenMusicVideo: (() -> Unit)? = null,
+    videoState: MusicVideoState = MusicVideoState(),
+    videoFrameFlow: StateFlow<ImageBitmap?>? = null,
+    onToggleVideo: () -> Unit = {},
+    onExpandVideo: () -> Unit = {},
     onOpenCenterLyrics: () -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
@@ -144,6 +164,9 @@ fun NowPlayingSidePanel(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpotishitPalette.current
+    val style = LocalSpotishitStyle.current
+    val paneShape = RoundedCornerShape(style.paneRadius)
+    val baseSurface = if (style.isGlass) palette.surface.copy(alpha = if (palette.isDark) 0.72f else 0.78f) else palette.surface
     val track = currentTrack
     val artPalette = rememberArtworkPalette(
         artworkPath = track?.artworkPath,
@@ -154,17 +177,32 @@ fun NowPlayingSidePanel(
         modifier = modifier
             .width(320.dp)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(paneShape)
             .background(
                 if (mode == RightPanelMode.NOW_PLAYING && track != null) {
                     Brush.verticalGradient(
-                        0f to artPalette.primary.copy(alpha = 0.50f),
-                        0.45f to palette.surface,
-                        1f to palette.surface,
+                        0f to artPalette.primary.copy(alpha = if (style.isGlass) 0.44f else 0.50f),
+                        0.45f to baseSurface,
+                        1f to baseSurface,
                     )
                 } else {
-                    Brush.verticalGradient(listOf(palette.surface, palette.surface))
+                    Brush.verticalGradient(listOf(baseSurface, baseSurface))
                 }
+            )
+            .then(
+                when {
+                    style.isGlass -> Modifier.border(
+                        width = 1.dp,
+                        brush = if (palette.isDark) {
+                            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f)))
+                        } else {
+                            Brush.verticalGradient(listOf(palette.outline.copy(alpha = 0.6f), palette.outline.copy(alpha = 0.35f)))
+                        },
+                        shape = paneShape,
+                    )
+                    style.lookStyle == LookStyle.SHARP -> Modifier.border(1.dp, palette.outline.copy(alpha = 0.5f), paneShape)
+                    else -> Modifier
+                },
             ),
     ) {
         when (mode) {
@@ -195,16 +233,16 @@ fun NowPlayingSidePanel(
                             .padding(bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        // Hero artwork styled by user preference (Rounded / Square / Circle / Rotating Vinyl)
-                        StyledTrackArtwork(
+                        // Hero artwork or clean borderless 16:9 YouTube video when toggled ON
+                        HeroArtworkOrVideo(
                             artworkPath = track.artworkPath,
                             artworkUrl = track.artworkUrl,
                             coverShape = coverShape,
                             isPlaying = isPlaying,
-                            roundedCorner = 8.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f),
+                            videoState = videoState,
+                            videoFrameFlow = videoFrameFlow,
+                            onToggleVideo = onToggleVideo,
+                            onExpandVideo = onExpandVideo,
                         )
 
                         // Track Title + Artist + Like (+)
@@ -252,6 +290,43 @@ fun NowPlayingSidePanel(
                             }
                         }
 
+                        if (track.sourceType != TrackSourceType.LOCAL) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (videoState.enabled) palette.accent.copy(alpha = 0.18f) else palette.surfaceSoft,
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (videoState.enabled) palette.accent.copy(alpha = 0.55f) else palette.outline.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(50),
+                                    )
+                                    .clickable(onClick = onToggleVideo)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.OndemandVideo,
+                                    contentDescription = null,
+                                    tint = if (videoState.enabled) palette.accent else palette.textSecondary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = when {
+                                        videoState.enabled && videoState.status == VideoStatus.LOADING -> "Клип…"
+                                        videoState.enabled -> "Скрыть клип"
+                                        else -> "Показать клип"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (videoState.enabled) palette.accent else palette.textSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
                         // Live Lyrics Preview Card («Предпросмотр текста»)
                         if (lyrics != null && lyrics.lines.isNotEmpty()) {
                             val cardColor = rememberArtworkColor(
@@ -274,6 +349,11 @@ fun NowPlayingSidePanel(
                             onOpenArtist = {
                                 track.spotifyArtistId?.takeIf { it.isNotBlank() }?.let(onOpenArtist)
                             },
+                            onStartWave = {
+                                val aid = track.spotifyArtistId.orEmpty()
+                                val name = artistOverview?.name?.ifBlank { track.displayArtist } ?: track.displayArtist
+                                onStartWaveForArtist(aid, name)
+                            },
                             onOpenRelatedArtist = onOpenArtist,
                             onPlayTrack = onPlayArtistTrack,
                         )
@@ -292,9 +372,9 @@ fun NowPlayingSidePanel(
                                 if (albId != null) onOpenAlbum(albId)
                             },
                             onOpenMeaning = onOpenMeaning,
+                            onStartWave = { onStartWaveForTrack(track) },
                             onJumpToBestPart = onJumpToBestPart,
                             onOpenNerdStats = onOpenNerdStats,
-                            onOpenMusicVideo = onOpenMusicVideo,
                             karaokeState = karaokeState,
                             onToggleKaraoke = onToggleKaraoke,
                             onSetKaraokeVocalLevel = onSetKaraokeVocalLevel,
@@ -321,89 +401,238 @@ fun NowPlayingSidePanel(
 }
 
 @Composable
+private fun HeroArtworkOrVideo(
+    artworkPath: String?,
+    artworkUrl: String?,
+    coverShape: CoverShape,
+    isPlaying: Boolean,
+    videoState: MusicVideoState,
+    videoFrameFlow: StateFlow<ImageBitmap?>?,
+    onToggleVideo: () -> Unit,
+    onExpandVideo: () -> Unit,
+) {
+    val style = LocalSpotishitStyle.current
+    if (videoState.enabled && videoFrameFlow != null) {
+        val frame by videoFrameFlow.collectAsState()
+        val bitmap = frame
+        val hoverInteraction = remember { MutableInteractionSource() }
+        val hovered by hoverInteraction.collectIsHoveredAsState()
+
+        if (bitmap != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(style.artworkRadius))
+                    .background(Color.Black)
+                    .hoverable(hoverInteraction)
+                    .clickable(onClick = onExpandVideo),
+            ) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = "Клип YouTube",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (hovered) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        IconButton(
+                            onClick = onExpandVideo,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.62f)),
+                        ) {
+                            Icon(Icons.Default.OpenInFull, contentDescription = "На весь экран", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                        IconButton(
+                            onClick = onToggleVideo,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.62f)),
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Скрыть клип", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+            }
+        } else {
+            // While loading video, keep clean album cover with a tiny spinner in bottom-right corner
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f),
+            ) {
+                StyledTrackArtwork(
+                    artworkPath = artworkPath,
+                    artworkUrl = artworkUrl,
+                    coverShape = coverShape,
+                    isPlaying = isPlaying,
+                    roundedCorner = style.artworkRadius,
+                    shadowElevation = 14.dp,
+                    showRim = true,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.60f))
+                        .clickable(onClick = onToggleVideo),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    } else {
+        StyledTrackArtwork(
+            artworkPath = artworkPath,
+            artworkUrl = artworkUrl,
+            coverShape = coverShape,
+            isPlaying = isPlaying,
+            roundedCorner = style.artworkRadius,
+            shadowElevation = 14.dp,
+            showRim = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+        )
+    }
+}
+
+@Composable
 internal fun StyledTrackArtwork(
     artworkPath: String?,
     artworkUrl: String?,
     coverShape: CoverShape,
     isPlaying: Boolean,
     roundedCorner: Dp = 8.dp,
+    shadowElevation: Dp = 0.dp,
+    glowColor: Color? = null,
+    showRim: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    when (coverShape) {
-        CoverShape.ROUNDED -> ArtworkThumbnail(
-            artworkPath = artworkPath,
-            artworkUrl = artworkUrl,
-            shape = RoundedCornerShape(roundedCorner),
-            modifier = modifier,
-        )
-        CoverShape.SQUARE -> ArtworkThumbnail(
-            artworkPath = artworkPath,
-            artworkUrl = artworkUrl,
-            shape = RoundedCornerShape(0.dp),
-            modifier = modifier,
-        )
-        CoverShape.CIRCLE -> ArtworkThumbnail(
-            artworkPath = artworkPath,
-            artworkUrl = artworkUrl,
-            shape = CircleShape,
-            modifier = modifier,
-        )
-        CoverShape.VINYL -> {
-            val rotation = if (isPlaying) {
-                val infinite = rememberInfiniteTransition()
-                val angle by infinite.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 360f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 12_000, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                    ),
-                )
-                angle
-            } else 0f
-            Box(
-                modifier = modifier
-                    .clip(CircleShape)
-                    .background(Color(0xFF0E0E11))
-                    .rotate(rotation),
-                contentAlignment = Alignment.Center,
-            ) {
-                // Concentric vinyl grooves
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val maxR = size.minDimension / 2f
-                    drawCircle(color = Color(0xFF1A1A20), radius = maxR)
-                    val grooveRadii = listOf(0.94f, 0.87f, 0.80f, 0.73f)
-                    grooveRadii.forEach { frac ->
+    val shape = when (coverShape) {
+        CoverShape.ROUNDED -> RoundedCornerShape(roundedCorner)
+        CoverShape.SQUARE -> RoundedCornerShape(0.dp)
+        CoverShape.CIRCLE, CoverShape.VINYL -> CircleShape
+    }
+    Box(
+        modifier = modifier
+            .then(
+                if (glowColor != null) {
+                    Modifier.drawBehind {
                         drawCircle(
-                            color = Color.White.copy(alpha = 0.06f),
-                            radius = maxR * frac,
-                            style = Stroke(width = 1.2f),
+                            brush = Brush.radialGradient(
+                                0.0f to glowColor.copy(alpha = 0.34f),
+                                0.50f to glowColor.copy(alpha = 0.13f),
+                                1.0f to Color.Transparent,
+                                center = Offset(size.width / 2f, size.height * 0.54f),
+                                radius = size.maxDimension * 0.78f,
+                            ),
+                            radius = size.maxDimension * 0.78f,
+                            center = Offset(size.width / 2f, size.height * 0.54f),
                         )
                     }
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.12f),
-                        radius = maxR * 0.99f,
-                        style = Stroke(width = 2f),
+                } else Modifier,
+            )
+            .then(
+                if (shadowElevation > 0.dp) {
+                    Modifier.shadow(
+                        elevation = shadowElevation,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = 0.85f),
+                        spotColor = Color.Black.copy(alpha = 0.90f),
                     )
-                }
-                // Album label covering the inner 62% of the vinyl disc
-                ArtworkThumbnail(
-                    artworkPath = artworkPath,
-                    artworkUrl = artworkUrl,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxSize(0.62f)
-                        .border(2.dp, Color(0xFF09090C), CircleShape),
-                )
-                // Center spindle hole
+                } else Modifier,
+            ),
+    ) {
+        when (coverShape) {
+            CoverShape.ROUNDED, CoverShape.SQUARE, CoverShape.CIRCLE -> ArtworkThumbnail(
+                artworkPath = artworkPath,
+                artworkUrl = artworkUrl,
+                shape = shape,
+                modifier = Modifier.fillMaxSize(),
+            )
+            CoverShape.VINYL -> {
+                val rotation = if (isPlaying) {
+                    val infinite = rememberInfiniteTransition()
+                    val angle by infinite.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 12_000, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                    )
+                    angle
+                } else 0f
                 Box(
                     modifier = Modifier
-                        .fillMaxSize(0.11f)
+                        .fillMaxSize()
                         .clip(CircleShape)
-                        .background(Color(0xFF101014))
-                        .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
-                )
+                        .background(Color(0xFF0E0E11))
+                        .rotate(rotation),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // Concentric vinyl grooves
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val maxR = size.minDimension / 2f
+                        drawCircle(color = Color(0xFF1A1A20), radius = maxR)
+                        val grooveRadii = listOf(0.94f, 0.87f, 0.80f, 0.73f)
+                        grooveRadii.forEach { frac ->
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.06f),
+                                radius = maxR * frac,
+                                style = Stroke(width = 1.2f),
+                            )
+                        }
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.12f),
+                            radius = maxR * 0.99f,
+                            style = Stroke(width = 2f),
+                        )
+                    }
+                    // Album label covering the inner 62% of the vinyl disc
+                    ArtworkThumbnail(
+                        artworkPath = artworkPath,
+                        artworkUrl = artworkUrl,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxSize(0.62f)
+                            .border(2.dp, Color(0xFF09090C), CircleShape),
+                    )
+                    // Center spindle hole
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize(0.11f)
+                            .clip(CircleShape)
+                            .background(Color(0xFF101014))
+                            .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                    )
+                }
             }
+        }
+        if (showRim && coverShape != CoverShape.VINYL) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), shape),
+            )
         }
     }
 }
@@ -563,10 +792,12 @@ private fun AboutArtistCard(
     track: Track,
     overview: SpotifyArtistOverview?,
     onOpenArtist: () -> Unit,
+    onStartWave: () -> Unit = {},
     onOpenRelatedArtist: (String) -> Unit,
     onPlayTrack: (Track) -> Unit,
 ) {
     val palette = LocalSpotishitPalette.current
+    val style = LocalSpotishitStyle.current
     val avatarUrl = overview?.avatarImages?.bestUrl() ?: track.artworkUrl
     val bannerUrl = overview?.galleryImages?.bestUrl() ?: overview?.headerImages?.bestUrl()
     val hasArtistPage = !track.spotifyArtistId.isNullOrBlank()
@@ -578,8 +809,7 @@ private fun AboutArtistCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.surfaceRaised),
+            .spotishitCardSurface(palette, style),
     ) {
         if (!bannerUrl.isNullOrBlank()) {
             Box(
@@ -590,7 +820,7 @@ private fun AboutArtistCard(
             ) {
                 ArtworkThumbnail(
                     artworkUrl = bannerUrl,
-                    shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                    shape = RoundedCornerShape(topStart = style.cardRadius, topEnd = style.cardRadius),
                     modifier = Modifier.fillMaxSize(),
                 )
                 Box(
@@ -674,19 +904,33 @@ private fun AboutArtistCard(
                     }
                 }
                 if (hasArtistPage) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .border(1.dp, palette.outline, RoundedCornerShape(50))
-                            .clickable(onClick = onOpenArtist)
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = "Открыть",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary,
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(palette.surfaceSoft)
+                                .clickable(onClick = onStartWave)
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(13.dp))
+                                Text("Волна", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .border(1.dp, palette.outline, RoundedCornerShape(50))
+                                .clickable(onClick = onOpenArtist)
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = "Открыть",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                            )
+                        }
                     }
                 }
             }
@@ -841,14 +1085,15 @@ private fun CreditsCard(
     onOpenArtist: () -> Unit,
     onOpenAlbum: () -> Unit,
     onOpenMeaning: () -> Unit = {},
+    onStartWave: () -> Unit = {},
     onJumpToBestPart: (() -> Unit)? = null,
     onOpenNerdStats: () -> Unit = {},
-    onOpenMusicVideo: (() -> Unit)? = null,
     karaokeState: KaraokeState = KaraokeState(),
     onToggleKaraoke: () -> Unit = {},
     onSetKaraokeVocalLevel: (Float) -> Unit = {},
 ) {
     val palette = LocalSpotishitPalette.current
+    val style = LocalSpotishitStyle.current
     val hasArtistPage = !track.spotifyArtistId.isNullOrBlank()
     val hasAlbumPage = !albumDetails?.id.isNullOrBlank() || !track.spotifyAlbumId.isNullOrBlank()
     val releaseFormatted = formatReleaseDateRu(albumDetails?.releaseDate ?: track.releaseDate, fallbackYear = track.year)
@@ -861,8 +1106,7 @@ private fun CreditsCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.surfaceRaised)
+            .spotishitCardSurface(palette, style)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -913,6 +1157,18 @@ private fun CreditsCard(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .background(palette.surfaceSoft)
+                    .clickable(onClick = onStartWave)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Icons.Default.AutoFixHigh, null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                Text("Моя волна", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.surfaceSoft)
                     .clickable(onClick = onOpenMeaning)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -946,20 +1202,6 @@ private fun CreditsCard(
             ) {
                 Icon(Icons.Default.GraphicEq, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
                 Text("Телеметрия", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-            }
-            if (onOpenMusicVideo != null && track.sourceType != com.music.spotui.desktop.domain.model.TrackSourceType.LOCAL) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(palette.surfaceSoft)
-                        .clickable(onClick = onOpenMusicVideo)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(Icons.Default.OndemandVideo, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
-                    Text("Клип", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                }
             }
             Row(
                 modifier = Modifier

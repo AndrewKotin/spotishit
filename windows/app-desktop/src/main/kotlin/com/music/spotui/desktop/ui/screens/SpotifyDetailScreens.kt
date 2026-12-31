@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
@@ -175,6 +176,12 @@ fun SpotifyPlaylistDetailScreen(
                         },
                     ) {
                         Icon(Icons.Default.Shuffle, contentDescription = "Перемешать", tint = palette.textSecondary, modifier = Modifier.size(26.dp))
+                    }
+                    IconButton(
+                        enabled = tracks.isNotEmpty(),
+                        onClick = { container.startWaveForPlaylist(pl.name, tracks) },
+                    ) {
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = "Похожие (Волна)", tint = palette.accent, modifier = Modifier.size(24.dp))
                     }
                     IconButton(
                         enabled = tracks.isNotEmpty(),
@@ -363,6 +370,18 @@ fun SpotifyAlbumDetailScreen(albumId: String, container: AppContainer, onOpenArt
                         size = 52.dp,
                         onClick = { if (tracks.isNotEmpty()) container.playFromList(tracks, 0, contextTitle = album.name) },
                     )
+                    SpotifyOutlinedPillButton(
+                        text = "Моя волна",
+                        icon = Icons.Default.AutoFixHigh,
+                        onClick = {
+                            container.startWaveForAlbum(
+                                albumId = album.id,
+                                albumName = album.name,
+                                artistName = album.artists.joinToString(", ") { it.name },
+                                seedTracks = tracks,
+                            )
+                        },
+                    )
                     album.artists.firstOrNull()?.id?.takeIf { it.isNotBlank() }?.let { aid ->
                         Box(
                             modifier = Modifier
@@ -451,20 +470,27 @@ fun SpotifyArtistDetailScreen(artistId: String, container: AppContainer, onOpenA
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(22.dp),
                 ) {
-                    if (topTracks.isNotEmpty()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (topTracks.isNotEmpty()) {
                             SpotifyPlayFab(
                                 isPlaying = false,
                                 size = 52.dp,
                                 onClick = { container.playFromList(topTracks, 0, contextTitle = ov.name) },
                             )
-                            IconButton(onClick = { container.shareArtist(ov.id, ov.name) }) {
-                                Icon(Icons.Default.Share, contentDescription = "Поделиться ссылкой", tint = palette.textSecondary, modifier = Modifier.size(22.dp))
-                            }
                         }
+                        SpotifyOutlinedPillButton(
+                            text = "Моя волна",
+                            icon = Icons.Default.AutoFixHigh,
+                            onClick = { container.startWaveForArtist(ov.id, ov.name, topTracks) },
+                        )
+                        IconButton(onClick = { container.shareArtist(ov.id, ov.name) }) {
+                            Icon(Icons.Default.Share, contentDescription = "Поделиться ссылкой", tint = palette.textSecondary, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                    if (topTracks.isNotEmpty()) {
                         Text("Популярные треки", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         Box(modifier = Modifier.fillMaxWidth().height((minOf(topTracks.size, 8) * 56 + 44).dp)) {
                             TrackTable(topTracks.take(8), container, localPlaylists, contextTitle = ov.name, onOpenArtist = onOpenArtist, modifier = Modifier.fillMaxSize())
@@ -480,6 +506,11 @@ fun SpotifyArtistDetailScreen(artistId: String, container: AppContainer, onOpenA
                                     subtitle = album.releaseDate?.take(4) ?: album.albumType.orEmpty(),
                                     imageUrl = album.images.bestUrl(),
                                     onClick = { onOpenAlbum(album.id) },
+                                    contextMenuItems = listOf(
+                                        "Открыть" to { onOpenAlbum(album.id) },
+                                        "Моя волна" to { container.startWaveForAlbum(album.id, album.name, ov.name) },
+                                        "Поделиться ссылкой" to { container.shareAlbum(album.id, album.name) },
+                                    ),
                                 )
                             }
                         }
@@ -495,6 +526,11 @@ fun SpotifyArtistDetailScreen(artistId: String, container: AppContainer, onOpenA
                                     imageUrl = artist.images.bestUrl(),
                                     circular = true,
                                     onClick = { onOpenArtist(artist.id) },
+                                    contextMenuItems = listOf(
+                                        "Открыть страницу исполнителя" to { onOpenArtist(artist.id) },
+                                        "Моя волна" to { container.startWaveForArtist(artist.id, artist.name) },
+                                        "Поделиться ссылкой" to { container.shareArtist(artist.id, artist.name) },
+                                    ),
                                 )
                             }
                         }

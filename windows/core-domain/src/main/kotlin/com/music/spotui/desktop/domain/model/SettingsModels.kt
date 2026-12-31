@@ -49,6 +49,13 @@ enum class PlayerBackdropStyle(val displayName: String) {
 }
 
 @Serializable
+enum class ProxyMode(val displayName: String) {
+    SYSTEM("Системный (Windows)"),
+    MANUAL("Вручную"),
+    DIRECT("Без прокси"),
+}
+
+@Serializable
 data class LyricsSourceSettings(
     val wordSyncedEnabled: Boolean = true,
     val lyricsPlusEnabled: Boolean = true,
@@ -66,6 +73,7 @@ data class AppSettings(
     val playerBackdropStyle: PlayerBackdropStyle = PlayerBackdropStyle.ADAPTIVE_MESH,
     val uiSchemaVersion: Int = 2,
     val customAccentHex: String? = null,
+    val activeSkinId: String? = null,
     val musicFolders: List<String> = emptyList(),
     val cacheLimitMb: Int = 1024,
     val prefetchNextTrack: Boolean = true,
@@ -79,6 +87,8 @@ data class AppSettings(
     val lanRemotePort: Int = 18472,
     val preferredQuality: AudioQualityTier = AudioQualityTier.LOSSLESS,
     val ffmpegPath: String = "ffmpeg",
+    val proxyMode: ProxyMode = ProxyMode.SYSTEM,
+    val manualProxyUrl: String = "",
     val lyricsFontScale: Float = 1.0f,
     val lyricsSources: LyricsSourceSettings = LyricsSourceSettings(),
     val audio: AudioPipelineConfig = AudioPipelineConfig(),

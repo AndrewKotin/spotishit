@@ -86,6 +86,58 @@ class Block6ServicesTest {
     }
 
     @Test
+    fun `BrowserSessionLoginHelper parses YouTube Music, Deezer, SoundCloud and Apple Music cookies`() {
+        val ytJson = """
+            {"result":{"cookies":[
+              {"name":"SAPISID","value":"sap123456","domain":".youtube.com"},
+              {"name":"SID","value":"sid123456","domain":".youtube.com"},
+              {"name":"other","value":"ignore","domain":".example.com"}
+            ]}}
+        """.trimIndent()
+        val yt = BrowserSessionLoginHelper.parseSessionFromCdpResponse(BrowserLoginProfile.YOUTUBE_MUSIC, ytJson)
+        assertNotNull(yt)
+        assertTrue(yt!!.contains("SAPISID=sap123456"))
+        assertTrue(yt.contains("SID=sid123456"))
+
+        val arlValue = "a".repeat(64)
+        val dzJson = """{"result":{"cookies":[{"name":"arl","value":"$arlValue","domain":".deezer.com"}]}}"""
+        assertEquals("arl=$arlValue", BrowserSessionLoginHelper.parseSessionFromCdpResponse(BrowserLoginProfile.DEEZER, dzJson))
+
+        val scJson = """{"result":{"cookies":[{"name":"oauth_token","value":"2-123456-789012-abc","domain":".soundcloud.com"}]}}"""
+        assertEquals("oauth_token=2-123456-789012-abc", BrowserSessionLoginHelper.parseSessionFromCdpResponse(BrowserLoginProfile.SOUNDCLOUD, scJson))
+
+        val amJson = """{"result":{"cookies":[{"name":"media-user-token","value":"apple-token-12345678","domain":".music.apple.com"}]}}"""
+        assertEquals("media-user-token=apple-token-12345678", BrowserSessionLoginHelper.parseSessionFromCdpResponse(BrowserLoginProfile.APPLE_MUSIC, amJson))
+    }
+
+    @Test
+    fun `BrowserSessionLoginHelper launches full browser window with optional proxy`() {
+        val args = BrowserSessionLoginHelper.buildBrowserLaunchArgs(
+            browserPath = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+            loginUrl = BrowserLoginProfile.YOUTUBE_MUSIC.loginUrl,
+            userDataDir = "C:\\tmp\\profile",
+            debugPort = 9222,
+            proxyUrl = "http://127.0.0.1:10809",
+        )
+        assertTrue(args.contains("--new-window"))
+        assertTrue(args.none { it.startsWith("--app=") })
+        assertTrue(args.contains("--proxy-server=http://127.0.0.1:10809"))
+        assertEquals(BrowserLoginProfile.YOUTUBE_MUSIC.loginUrl, args.last())
+
+        val tempDir = Files.createTempDirectory("spotishit-profile-test-").toFile()
+        try {
+            val profile = BrowserSessionLoginHelper.persistentProfileDir(tempDir)
+            assertEquals(profile, BrowserSessionLoginHelper.persistentProfileDir(tempDir))
+            profile.mkdirs()
+            profile.resolve("marker.txt").writeText("keep")
+            assertTrue(BrowserSessionLoginHelper.clearPersistentProfile(tempDir))
+            assertTrue(!profile.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `formatReleaseDateRu formats ISO day, month, year and fallback cleanly`() {
         assertEquals("28 сентября 2018", formatReleaseDateRu("2018-09-28T00:00:00Z"))
         assertEquals("Сентябрь 2018", formatReleaseDateRu("2018-09"))

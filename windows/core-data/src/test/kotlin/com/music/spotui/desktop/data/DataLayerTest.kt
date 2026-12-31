@@ -16,6 +16,14 @@ import com.music.spotui.desktop.data.db.SqliteLibraryRepository
 import com.music.spotui.desktop.data.settings.JsonSettingsRepository
 import com.music.spotui.desktop.domain.model.ThemePreset
 import com.music.spotui.desktop.domain.model.Track
+import com.music.spotui.desktop.domain.recommendation.AUDIO_PROFILE_DIM
+import com.music.spotui.desktop.domain.recommendation.AudioProfileEdge
+import com.music.spotui.desktop.domain.recommendation.AudioProfileEdges
+import com.music.spotui.desktop.domain.recommendation.AudioProfileFeatures
+import com.music.spotui.desktop.domain.recommendation.AudioProfileMath
+import com.music.spotui.desktop.domain.recommendation.JAMENDO_THEMES
+import com.music.spotui.desktop.domain.recommendation.TrackAudioProfile
+import com.music.spotui.desktop.domain.recommendation.WaveFeedbackEvent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -145,6 +153,126 @@ class DataLayerTest {
             assertEquals("Muse", lastWeek.topArtists.first().artist)
         } finally {
             repo.close()
+        }
+    }
+
+    @Test
+    fun `dislikes and wave feedback persist across reopen and filter by sinceMs`() = runTest {
+        val dbFile = File(tempFolder.root, "wave.db")
+        val now = System.currentTimeMillis()
+        val track = Track(
+            id = "t-dis",
+            title = "Skip Me (Remastered)",
+            artist = "Test Artist",
+            album = "Album",
+            sourceUri = "stream:t-dis",
+            year = 2021,
+        )
+
+        val repo = SqliteLibraryRepository(dbFile)
+        try {
+            repo.setDisliked(track, true)
+            assertTrue(track.id in repo.dislikedTrackIds.value)
+            val dislikes = repo.getDislikedTracks()
+            assertEquals(1, dislikes.size)
+            assertEquals("Test Artist", dislikes.first().artist)
+
+            repo.recordWaveFeedback(
+                WaveFeedbackEvent(
+                    trackId = "old",
+                    title = "Old Song",
+                    artist = "Old Artist",
+                    sourceContext = "wave",
+                    playedMs = 20_000L,
+                    durationMs = 200_000L,
+                    completed = false,
+                    createdAtMs = now - 30L * 86_400_000L,
+                )
+            )
+            repo.recordWaveFeedback(
+                WaveFeedbackEvent(
+                    trackId = "recent",
+                    title = "Recent Song",
+                    artist = "Recent Artist",
+                    sourceContext = "wave",
+                    playedMs = 190_000L,
+                    durationMs = 200_000L,
+                    completed = true,
+                    createdAtMs = now - 2_000L,
+                )
+            )
+        } finally {
+            repo.close()
+        }
+
+        val reopened = SqliteLibraryRepository(dbFile)
+        try {
+            assertTrue(track.id in reopened.dislikedTrackIds.value)
+            val recentEvents = reopened.getWaveFeedbackEvents(now - 7L * 86_400_000L)
+            assertEquals(1, recentEvents.size)
+            assertEquals("recent", recentEvents.first().trackId)
+            assertTrue(recentEvents.first().completed)
+
+            reopened.setDisliked(track, false)
+            assertTrue(track.id !in reopened.dislikedTrackIds.value)
+            assertEquals(0, reopened.getDislikedTracks().size)
+        } finally {
+            reopened.close()
+        }
+    }
+
+    @Test
+    fun `audio profiles persist quantized vectors, themes and features across reopen`() = runTest {
+        val dbFile = File(tempFolder.root, "profiles.db")
+        val qVec = AudioProfileMath.quantizeVector(FloatArray(AUDIO_PROFILE_DIM) { i -> kotlin.math.sin(i * 0.03f) })!!
+        val themes = FloatArray(JAMENDO_THEMES.size) { i -> if (i == 5) 0.72f else 0.01f }
+        val profile = TrackAudioProfile(
+            trackId = "p-1",
+            features = AudioProfileFeatures(
+                duration = 210.0,
+                intro = 1.2,
+                outro = 2.4,
+                lufs = -10.5,
+                spread = 4.2,
+                bpm = 128.0,
+                confidence = 2.1,
+                onsets = 4.1,
+                percival = 128.0,
+                cycles = listOf(listOf(128.0, 0.62)),
+                ml = mapOf("relaxed" to 0.1, "party" to 0.85, "danceable" to 0.9),
+            ),
+            themes = themes,
+            edges = AudioProfileEdges(
+                start = AudioProfileEdge(bpm = 126.0, key = "A", scale = "minor", keyStrength = 0.75, lu = -11.0, bands = listOf(0.4, 0.3, 0.2, 0.1)),
+                end = AudioProfileEdge(bpm = 128.0, key = "C", scale = "major", keyStrength = 0.80, lu = -10.0, bands = listOf(0.35, 0.35, 0.2, 0.1)),
+            ),
+            meanVec = qVec,
+            startVec = qVec,
+            endVec = qVec,
+        )
+
+        val repo = SqliteLibraryRepository(dbFile)
+        try {
+            repo.saveAudioProfile(profile)
+            assertEquals(1, repo.audioProfileCount.value)
+            assertTrue(repo.hasAudioProfile("p-1"))
+        } finally {
+            repo.close()
+        }
+
+        val reopened = SqliteLibraryRepository(dbFile)
+        try {
+            assertEquals(1, reopened.audioProfileCount.value)
+            val loaded = reopened.getAudioProfiles(listOf("p-1", "missing"))
+            assertEquals(1, loaded.size)
+            val p = loaded["p-1"]!!
+            assertEquals(128.0, p.features.bpm, 1e-4)
+            assertEquals(0.85, p.features.ml["party"] ?: 0.0, 1e-4)
+            assertEquals(0.72, p.theme("calm"), 1e-4)
+            assertEquals(1.0, AudioProfileMath.cosine(qVec, p.meanVec), 1e-6)
+            assertEquals("C", p.edges.end.key)
+        } finally {
+            reopened.close()
         }
     }
 }

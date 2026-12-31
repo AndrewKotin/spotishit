@@ -12,6 +12,7 @@
 package com.music.spotui.desktop.audio
 
 import com.music.spotui.desktop.audio.decoder.InMemoryPcmSource
+import com.music.spotui.desktop.audio.dsp.BeatSpectrumAnalyzer
 import com.music.spotui.desktop.audio.dsp.EqualizerPresets
 import com.music.spotui.desktop.audio.dsp.SoundPipeline
 import com.music.spotui.desktop.audio.dsp.SoundScenes
@@ -233,5 +234,42 @@ class AudioPipelineTest {
         engine.releaseSpectrum()
         assertTrue(!engine.isSpectrumActive)
         assertTrue("Spectrum should reset when released", engine.spectrumBars.value.all { it == 0f })
+    }
+
+    @Test
+    fun `beat spectrum FFT produces lively bars at low volume and stays silent on zeros`() {
+        val analyzer = BeatSpectrumAnalyzer(bandCount = 24, sampleRateHz = 44_100)
+        val frames = 2048
+        val rate = 44_100.0
+        // -16 dBFS (~0.1585 peak) multi-tone scaled to 25% master volume -> compensated with 4f
+        val toneAmp = 0.1585 * 0.25
+        val multiTone = FloatArray(frames * 2)
+        for (i in 0 until frames) {
+            val s = (
+                (sin(2.0 * PI * 80.0 * i / rate) +
+                    sin(2.0 * PI * 1000.0 * i / rate) +
+                    sin(2.0 * PI * 8000.0 * i / rate)) * toneAmp
+                ).toFloat()
+            multiTone[i * 2] = s
+            multiTone[i * 2 + 1] = s
+        }
+
+        // Feed in 512-frame quanta so the 1024-sample Hann FFT settles smoothly
+        var bars = FloatArray(24)
+        for (offset in 0 until frames step 512) {
+            val chunk = multiTone.copyOfRange(offset * 2, (offset + 512) * 2)
+            bars = analyzer.analyze(chunk, 512, 2, gainCompensation = 4f)
+        }
+        val bassMax = bars.slice(0..5).maxOrNull() ?: 0f
+        val midMax = bars.slice(8..15).maxOrNull() ?: 0f
+        val trebleMax = bars.slice(16..23).maxOrNull() ?: 0f
+        assertTrue("Expected lively bass bar > 0.45, got $bassMax", bassMax > 0.45f)
+        assertTrue("Expected lively mid bar > 0.45, got $midMax", midMax > 0.45f)
+        assertTrue("Expected lively treble bar > 0.45, got $trebleMax", trebleMax > 0.45f)
+
+        analyzer.reset()
+        val silence = FloatArray(1024 * 2)
+        val silentBars = analyzer.analyze(silence, 1024, 2, gainCompensation = 4f)
+        assertTrue("Silence must stay near zero, max=${silentBars.maxOrNull()}", silentBars.all { it < 0.01f })
     }
 }

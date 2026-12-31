@@ -37,7 +37,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -208,6 +212,7 @@ fun SearchScreen(
                                 TopResultCard(
                                     track = topTrack,
                                     onPlay = { container.playFromList(spotifyTracks, 0, contextTitle = "Поиск: $query") },
+                                    onStartWave = { container.startWaveForTrack(topTrack) },
                                     onOpenArtist = {
                                         topTrack.spotifyArtistId?.takeIf { it.isNotBlank() }?.let(onOpenArtist)
                                     },
@@ -221,6 +226,7 @@ fun SearchScreen(
                                     topFour.forEachIndexed { idx, t ->
                                         CompactSearchTrackRow(
                                             track = t,
+                                            onStartWave = { container.startWaveForTrack(t) },
                                             onClick = { container.playFromList(spotifyTracks, idx, contextTitle = "Поиск: $query") },
                                         )
                                     }
@@ -243,6 +249,10 @@ fun SearchScreen(
                                         imageUrl = artist.images.bestUrl(),
                                         circular = true,
                                         onClick = { onOpenArtist(artist.id) },
+                                        contextMenuItems = listOf(
+                                            "Открыть страницу исполнителя" to { onOpenArtist(artist.id) },
+                                            "Моя волна" to { container.startWaveForArtist(artist.id, artist.name) },
+                                        ),
                                     )
                                 }
                             }
@@ -262,6 +272,16 @@ fun SearchScreen(
                                         subtitle = album.artists.joinToString(", ") { it.name }.ifBlank { album.releaseDate.orEmpty() },
                                         imageUrl = album.images.bestUrl(),
                                         onClick = { onOpenAlbum(album.id) },
+                                        contextMenuItems = listOf(
+                                            "Открыть" to { onOpenAlbum(album.id) },
+                                            "Моя волна" to {
+                                                container.startWaveForAlbum(
+                                                    album.id,
+                                                    album.name,
+                                                    album.artists.joinToString(", ") { it.name },
+                                                )
+                                            },
+                                        ),
                                     )
                                 }
                             }
@@ -307,6 +327,7 @@ fun SearchScreen(
 private fun TopResultCard(
     track: Track,
     onPlay: () -> Unit,
+    onStartWave: () -> Unit,
     onOpenArtist: () -> Unit,
 ) {
     val palette = LocalSpotishitPalette.current
@@ -361,13 +382,28 @@ private fun TopResultCard(
             }
         }
 
-        AnimatedVisibility(
-            visible = hovered,
-            enter = fadeIn(),
-            exit = fadeOut(),
+        Row(
             modifier = Modifier.align(Alignment.BottomEnd),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SpotifyPlayFab(isPlaying = false, onClick = onPlay, size = 48.dp)
+            AnimatedVisibility(visible = hovered, enter = fadeIn(), exit = fadeOut()) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .clickable(onClick = onStartWave)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                    Text("Моя волна", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                }
+            }
+            AnimatedVisibility(visible = hovered, enter = fadeIn(), exit = fadeOut()) {
+                SpotifyPlayFab(isPlaying = false, onClick = onPlay, size = 48.dp)
+            }
         }
     }
 }
@@ -375,6 +411,7 @@ private fun TopResultCard(
 @Composable
 private fun CompactSearchTrackRow(
     track: Track,
+    onStartWave: () -> Unit,
     onClick: () -> Unit,
 ) {
     val palette = LocalSpotishitPalette.current
@@ -415,6 +452,19 @@ private fun CompactSearchTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (hovered) {
+            IconButton(
+                onClick = onStartWave,
+                modifier = Modifier.size(26.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoFixHigh,
+                    contentDescription = "Моя волна по треку",
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
         Text(
             formatDuration(track.durationMs),

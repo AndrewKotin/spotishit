@@ -150,4 +150,183 @@ class OrpheonExtensionTest {
             host.close()
         }
     }
+
+    @Test
+    fun `myspoti v1 provide API supports download-source arrays, query, util, and http response json`() = runTest {
+        val server = com.sun.net.httpserver.HttpServer.create(
+            java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0),
+            0,
+        )
+        val port = server.address.port
+        server.createContext("/lookup") { ex ->
+            val body = """{"stream":"https://cdn.example.invalid/from-json.m4a","bitrate":256}""".toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+
+        val extSrc = tempFolder.newFolder("myspoti-v1-ext")
+        File(extSrc, "manifest.json").writeText(
+            """
+            {
+              "id": "org.myspoti.helper",
+              "name": "Myspoti Helper",
+              "version": "1.0.8",
+              "actions": [
+                { "name": "download.source", "why": "Download helper" },
+                { "name": "network", "why": "Local test", "hosts": ["127.0.0.1"] },
+                { "name": "storage", "why": "Store objects" }
+              ]
+            }
+            """.trimIndent(),
+        )
+        File(extSrc, "main.js").writeText(
+            """
+            myspoti.storage.set("meta", { ok: true, count: 2 });
+            myspoti.provide("download-source", function(track) {
+                var q = myspoti.query({ title: track.title, artist: track.artist });
+                var res = myspoti.http.get("http://127.0.0.1:$port/lookup?" + q);
+                var data = res.json();
+                var b64 = myspoti.util.base64Decode(myspoti.util.base64Encode("spotishit"));
+                var sha = myspoti.util.sha256("abc");
+                var meta = myspoti.storage.get("meta");
+                return [
+                    {
+                        url: data.stream,
+                        bitrate: data.bitrate,
+                        headers: {
+                            "X-B64": b64,
+                            "X-Sha": sha.substring(0, 8),
+                            "X-Meta": String(meta.count),
+                            "X-Api": String(myspoti.apiVersion)
+                        }
+                    }
+                ];
+            });
+            """.trimIndent(),
+        )
+
+        val host = DesktopExtensionHost(
+            extensionsRoot = tempFolder.newFolder("v1-installed"),
+            dataRoot = tempFolder.newFolder("v1-data"),
+        )
+        try {
+            assertTrue(host.installFromFile(extSrc).isSuccess)
+            val track = Track(id = "t99", title = "My Song", artist = "An Artist", sourceUri = "")
+            val stream = host.resolveStream(track, AudioQualityTier.HIGH_320)
+            assertNotNull(stream)
+            assertEquals("https://cdn.example.invalid/from-json.m4a", stream!!.uri)
+            assertEquals(256, stream.bitrateKbps)
+            assertEquals("spotishit", stream.headers["X-B64"])
+            assertEquals("ba7816bf", stream.headers["X-Sha"])
+            assertEquals("2", stream.headers["X-Meta"])
+            assertEquals("1", stream.headers["X-Api"])
+        } finally {
+            host.close()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `wildcard network host blocks localhost SSRF and disables redirects`() = runTest {
+        val server = com.sun.net.httpserver.HttpServer.create(
+            java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0),
+            0,
+        )
+        val port = server.address.port
+        var hitCount = 0
+        server.createContext("/secret") { ex ->
+            hitCount++
+            val body = "secret-lan-data".toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/redir") { ex ->
+            ex.responseHeaders.add("Location", "http://127.0.0.1:$port/secret")
+            ex.sendResponseHeaders(302, -1)
+            ex.close()
+        }
+        server.start()
+
+        val extSrc = tempFolder.newFolder("ssrf-ext")
+        File(extSrc, "manifest.json").writeText(
+            """
+            {
+              "id": "org.test.ssrf",
+              "name": "SSRF Test",
+              "version": "1.0.0",
+              "actions": [
+                { "name": "audio.source", "why": "Test" },
+                { "name": "network", "why": "Wildcard", "hosts": ["*"] }
+              ]
+            }
+            """.trimIndent(),
+        )
+        File(extSrc, "main.js").writeText(
+            """
+            myspoti.provide("audio-source", function() {
+                var r1 = myspoti.http.get("https://127.0.0.1:$port/secret");
+                var r2 = myspoti.http.get("http://127.0.0.1:$port/secret");
+                return {
+                    url: "https://ok.example.invalid/stream.m4a",
+                    headers: { "X-R1": String(r1.status), "X-R2": String(r2.status) }
+                };
+            });
+            """.trimIndent(),
+        )
+
+        val host = DesktopExtensionHost(
+            extensionsRoot = tempFolder.newFolder("ssrf-installed"),
+            dataRoot = tempFolder.newFolder("ssrf-data"),
+        )
+        try {
+            assertTrue(host.installFromFile(extSrc).isSuccess)
+            val stream = host.resolveStream(Track(id = "t1", title = "T", artist = "A", sourceUri = ""), AudioQualityTier.HIGH_320)
+            assertNotNull(stream)
+            assertEquals("403", stream!!.headers["X-R1"])
+            assertEquals("403", stream.headers["X-R2"])
+            assertEquals(0, hitCount)
+        } finally {
+            host.close()
+        }
+
+        // Verify explicit host allows 127.0.0.1 AND 302 redirects are NOT followed automatically
+        val redirExt = tempFolder.newFolder("redir-ext")
+        File(redirExt, "manifest.json").writeText(
+            """
+            {
+              "id": "org.test.redir",
+              "name": "Redir Test",
+              "version": "1.0.0",
+              "actions": [
+                { "name": "audio.source", "why": "Test" },
+                { "name": "network", "why": "Local", "hosts": ["127.0.0.1"] }
+              ]
+            }
+            """.trimIndent(),
+        )
+        File(redirExt, "main.js").writeText(
+            """
+            myspoti.provide("audio-source", function() {
+                var r = myspoti.http.get("http://127.0.0.1:$port/redir");
+                return { url: "https://ok.example.invalid/r.m4a", headers: { "X-Status": String(r.status) } };
+            });
+            """.trimIndent(),
+        )
+        val redirHost = DesktopExtensionHost(
+            extensionsRoot = tempFolder.newFolder("redir-installed"),
+            dataRoot = tempFolder.newFolder("redir-data"),
+        )
+        try {
+            assertTrue(redirHost.installFromFile(redirExt).isSuccess)
+            val stream = redirHost.resolveStream(Track(id = "t2", title = "T", artist = "A", sourceUri = ""), AudioQualityTier.HIGH_320)
+            assertNotNull(stream)
+            assertEquals("302", stream!!.headers["X-Status"])
+            assertEquals(0, hitCount)
+        } finally {
+            redirHost.close()
+            server.stop(0)
+        }
+    }
 }

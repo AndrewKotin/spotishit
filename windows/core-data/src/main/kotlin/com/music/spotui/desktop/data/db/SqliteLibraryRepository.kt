@@ -20,7 +20,20 @@ import com.music.spotui.desktop.domain.model.TopTrackStat
 import com.music.spotui.desktop.domain.model.Track
 import com.music.spotui.desktop.domain.model.TrackSourceType
 import com.music.spotui.desktop.domain.ports.LibraryRepository
+import com.music.spotui.desktop.domain.recommendation.AUDIO_PROFILE_DIM
+import com.music.spotui.desktop.domain.recommendation.AUDIO_PROFILE_VERSION
+import com.music.spotui.desktop.domain.recommendation.AudioProfileEdges
+import com.music.spotui.desktop.domain.recommendation.AudioProfileFeatures
+import com.music.spotui.desktop.domain.recommendation.DislikedTrackRecord
+import com.music.spotui.desktop.domain.recommendation.JAMENDO_THEMES
+import com.music.spotui.desktop.domain.recommendation.RecommendationEngine
+import com.music.spotui.desktop.domain.recommendation.TrackAudioProfile
+import com.music.spotui.desktop.domain.recommendation.WaveFeedbackEvent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +59,14 @@ class SqliteLibraryRepository(dbFile: File) : LibraryRepository, Closeable {
 
     private val _playlists = MutableStateFlow<List<Playlist>>(emptyList())
     override val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
+
+    private val _dislikedTrackIds = MutableStateFlow<Set<String>>(emptySet())
+    val dislikedTrackIds: StateFlow<Set<String>> = _dislikedTrackIds.asStateFlow()
+
+    private val _audioProfileCount = MutableStateFlow(0)
+    val audioProfileCount: StateFlow<Int> = _audioProfileCount.asStateFlow()
+
+    private val profileJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     init {
         dbFile.parentFile?.mkdirs()
@@ -152,6 +173,51 @@ class SqliteLibraryRepository(dbFile: File) : LibraryRepository, Closeable {
                 """.trimIndent()
             )
             st.execute("CREATE INDEX IF NOT EXISTS idx_play_events_played_at ON play_events(played_at_ms DESC);")
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS disliked_tracks (
+                    track_id TEXT PRIMARY KEY,
+                    canonical_key TEXT NOT NULL,
+                    artist TEXT NOT NULL DEFAULT '',
+                    created_at_ms INTEGER NOT NULL
+                );
+                """.trimIndent()
+            )
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS wave_feedback (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    track_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    artist TEXT NOT NULL,
+                    album TEXT NOT NULL DEFAULT '',
+                    year INTEGER NOT NULL DEFAULT 0,
+                    spotify_track_id TEXT,
+                    spotify_artist_id TEXT,
+                    source_context TEXT NOT NULL DEFAULT 'other',
+                    played_ms INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    created_at_ms INTEGER NOT NULL
+                );
+                """.trimIndent()
+            )
+            st.execute("CREATE INDEX IF NOT EXISTS idx_wave_feedback_created_at ON wave_feedback(created_at_ms DESC);")
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS track_audio_profiles (
+                    track_id TEXT PRIMARY KEY,
+                    version TEXT NOT NULL,
+                    backend TEXT NOT NULL,
+                    features_json TEXT NOT NULL,
+                    themes_blob BLOB NOT NULL,
+                    edges_json TEXT NOT NULL,
+                    vectors_blob BLOB NOT NULL,
+                    updated_at_ms INTEGER NOT NULL
+                );
+                """.trimIndent()
+            )
+            st.execute("CREATE INDEX IF NOT EXISTS idx_audio_profiles_version ON track_audio_profiles(version);")
         }
     }
 
@@ -600,9 +666,290 @@ class SqliteLibraryRepository(dbFile: File) : LibraryRepository, Closeable {
         Unit
     }
 
+    suspend fun setDisliked(track: Track, disliked: Boolean) = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            if (disliked) {
+                val canon = RecommendationEngine.canonicalRecordingKey(track.title, track.displayArtist)
+                connection.prepareStatement(
+                    """
+                    INSERT INTO disliked_tracks(track_id, canonical_key, artist, created_at_ms)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(track_id) DO UPDATE SET
+                        canonical_key = excluded.canonical_key,
+                        artist = excluded.artist,
+                        created_at_ms = excluded.created_at_ms
+                    """.trimIndent()
+                ).use { ps ->
+                    ps.setString(1, track.id)
+                    ps.setString(2, canon)
+                    ps.setString(3, track.displayArtist)
+                    ps.setLong(4, System.currentTimeMillis())
+                    ps.executeUpdate()
+                }
+            } else {
+                connection.prepareStatement("DELETE FROM disliked_tracks WHERE track_id = ?").use { ps ->
+                    ps.setString(1, track.id)
+                    ps.executeUpdate()
+                }
+            }
+            reloadDislikedLocked()
+        }
+    }
+
+    suspend fun getDislikedTracks(): List<DislikedTrackRecord> = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            connection.createStatement().use { st ->
+                st.executeQuery("SELECT track_id, canonical_key, artist, created_at_ms FROM disliked_tracks ORDER BY created_at_ms DESC").use { rs ->
+                    buildList {
+                        while (rs.next()) {
+                            add(
+                                DislikedTrackRecord(
+                                    trackId = rs.getString(1),
+                                    canonicalKey = rs.getString(2),
+                                    artist = rs.getString(3),
+                                    createdAtMs = rs.getLong(4),
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun recordWaveFeedback(event: WaveFeedbackEvent) = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                INSERT INTO wave_feedback(
+                    track_id, title, artist, album, year, spotify_track_id, spotify_artist_id,
+                    source_context, played_ms, duration_ms, completed, created_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, event.trackId)
+                ps.setString(2, event.title)
+                ps.setString(3, event.artist)
+                ps.setString(4, event.album)
+                ps.setInt(5, event.year)
+                ps.setString(6, event.spotifyTrackId)
+                ps.setString(7, event.spotifyArtistId)
+                ps.setString(8, event.sourceContext)
+                ps.setLong(9, event.playedMs.coerceAtLeast(0L))
+                ps.setLong(10, event.durationMs.coerceAtLeast(0L))
+                ps.setInt(11, if (event.completed) 1 else 0)
+                ps.setLong(12, event.createdAtMs)
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    suspend fun getWaveFeedbackEvents(sinceMs: Long): List<WaveFeedbackEvent> = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                SELECT track_id, title, artist, album, year, spotify_track_id, spotify_artist_id,
+                       source_context, played_ms, duration_ms, completed, created_at_ms
+                FROM wave_feedback
+                WHERE created_at_ms >= ?
+                ORDER BY created_at_ms DESC
+                LIMIT 5000
+                """.trimIndent()
+            ).use { ps ->
+                ps.setLong(1, sinceMs)
+                ps.executeQuery().use { rs ->
+                    buildList {
+                        while (rs.next()) {
+                            add(
+                                WaveFeedbackEvent(
+                                    trackId = rs.getString(1),
+                                    title = rs.getString(2),
+                                    artist = rs.getString(3),
+                                    album = rs.getString(4),
+                                    year = rs.getInt(5),
+                                    spotifyTrackId = rs.getString(6),
+                                    spotifyArtistId = rs.getString(7),
+                                    sourceContext = rs.getString(8),
+                                    playedMs = rs.getLong(9),
+                                    durationMs = rs.getLong(10),
+                                    completed = rs.getInt(11) != 0,
+                                    createdAtMs = rs.getLong(12),
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun saveAudioProfile(profile: TrackAudioProfile) = withContext(Dispatchers.IO) {
+        require(profile.meanVec.size == AUDIO_PROFILE_DIM && profile.startVec.size == AUDIO_PROFILE_DIM && profile.endVec.size == AUDIO_PROFILE_DIM) {
+            "Expected 3 × $AUDIO_PROFILE_DIM quantized vectors"
+        }
+        val themesBlob = ByteBuffer.allocate(profile.themes.size * 4).order(ByteOrder.LITTLE_ENDIAN).apply {
+            for (f in profile.themes) putFloat(f)
+        }.array()
+        val vectorsBlob = ByteArray(AUDIO_PROFILE_DIM * 3)
+        System.arraycopy(profile.meanVec, 0, vectorsBlob, 0, AUDIO_PROFILE_DIM)
+        System.arraycopy(profile.startVec, 0, vectorsBlob, AUDIO_PROFILE_DIM, AUDIO_PROFILE_DIM)
+        System.arraycopy(profile.endVec, 0, vectorsBlob, AUDIO_PROFILE_DIM * 2, AUDIO_PROFILE_DIM)
+        val featuresJson = profileJson.encodeToString(profile.features)
+        val edgesJson = profileJson.encodeToString(profile.edges)
+
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                INSERT INTO track_audio_profiles(
+                    track_id, version, backend, features_json, themes_blob, edges_json, vectors_blob, updated_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(track_id) DO UPDATE SET
+                    version = excluded.version,
+                    backend = excluded.backend,
+                    features_json = excluded.features_json,
+                    themes_blob = excluded.themes_blob,
+                    edges_json = excluded.edges_json,
+                    vectors_blob = excluded.vectors_blob,
+                    updated_at_ms = excluded.updated_at_ms
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, profile.trackId)
+                ps.setString(2, profile.version)
+                ps.setString(3, profile.backend)
+                ps.setString(4, featuresJson)
+                ps.setBytes(5, themesBlob)
+                ps.setString(6, edgesJson)
+                ps.setBytes(7, vectorsBlob)
+                ps.setLong(8, profile.updatedAtMs)
+                ps.executeUpdate()
+            }
+            reloadAudioProfileCountLocked()
+        }
+    }
+
+    suspend fun hasAudioProfile(trackId: String): Boolean = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            connection.prepareStatement("SELECT 1 FROM track_audio_profiles WHERE track_id = ? AND version = ?").use { ps ->
+                ps.setString(1, trackId)
+                ps.setString(2, AUDIO_PROFILE_VERSION)
+                ps.executeQuery().use { it.next() }
+            }
+        }
+    }
+
+    suspend fun getAudioProfile(trackId: String): TrackAudioProfile? = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                SELECT track_id, version, backend, features_json, themes_blob, edges_json, vectors_blob, updated_at_ms
+                FROM track_audio_profiles WHERE track_id = ? AND version = ?
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, trackId)
+                ps.setString(2, AUDIO_PROFILE_VERSION)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.toAudioProfile() else null }
+            }
+        }
+    }
+
+    suspend fun getAudioProfiles(trackIds: Collection<String>): Map<String, TrackAudioProfile> = withContext(Dispatchers.IO) {
+        if (trackIds.isEmpty()) return@withContext emptyMap()
+        val ids = trackIds.distinct()
+        val out = LinkedHashMap<String, TrackAudioProfile>()
+        synchronized(lock) {
+            for (chunk in ids.chunked(400)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                connection.prepareStatement(
+                    """
+                    SELECT track_id, version, backend, features_json, themes_blob, edges_json, vectors_blob, updated_at_ms
+                    FROM track_audio_profiles WHERE version = ? AND track_id IN ($placeholders)
+                    """.trimIndent()
+                ).use { ps ->
+                    ps.setString(1, AUDIO_PROFILE_VERSION)
+                    chunk.forEachIndexed { idx, id -> ps.setString(idx + 2, id) }
+                    ps.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            rs.toAudioProfile()?.let { out[it.trackId] = it }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    suspend fun getAllAudioProfiles(limit: Int = 5000): Map<String, TrackAudioProfile> = withContext(Dispatchers.IO) {
+        val out = LinkedHashMap<String, TrackAudioProfile>()
+        synchronized(lock) {
+            connection.prepareStatement(
+                """
+                SELECT track_id, version, backend, features_json, themes_blob, edges_json, vectors_blob, updated_at_ms
+                FROM track_audio_profiles WHERE version = ? ORDER BY updated_at_ms DESC LIMIT ?
+                """.trimIndent()
+            ).use { ps ->
+                ps.setString(1, AUDIO_PROFILE_VERSION)
+                ps.setInt(2, limit.coerceIn(1, 10_000))
+                ps.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        rs.toAudioProfile()?.let { out[it.trackId] = it }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    private fun ResultSet.toAudioProfile(): TrackAudioProfile? = runCatching {
+        val vectorsBlob = getBytes(7) ?: return null
+        if (vectorsBlob.size != AUDIO_PROFILE_DIM * 3) return null
+        val themesBlob = getBytes(5) ?: return null
+        val themeCount = themesBlob.size / 4
+        val themes = FloatArray(if (themeCount == JAMENDO_THEMES.size) themeCount else JAMENDO_THEMES.size)
+        val tb = ByteBuffer.wrap(themesBlob).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+        for (i in 0 until minOf(themes.size, tb.remaining())) {
+            themes[i] = tb.get()
+        }
+        val features = profileJson.decodeFromString<AudioProfileFeatures>(getString(4))
+        val edges = profileJson.decodeFromString<AudioProfileEdges>(getString(6))
+        val meanVec = vectorsBlob.copyOfRange(0, AUDIO_PROFILE_DIM)
+        val startVec = vectorsBlob.copyOfRange(AUDIO_PROFILE_DIM, AUDIO_PROFILE_DIM * 2)
+        val endVec = vectorsBlob.copyOfRange(AUDIO_PROFILE_DIM * 2, AUDIO_PROFILE_DIM * 3)
+        TrackAudioProfile(
+            trackId = getString(1),
+            version = getString(2),
+            backend = getString(3),
+            features = features,
+            themes = themes,
+            edges = edges,
+            meanVec = meanVec,
+            startVec = startVec,
+            endVec = endVec,
+            updatedAtMs = getLong(8),
+        )
+    }.getOrNull()
+
     private fun reloadAllLocked() {
         reloadTracksLocked()
         reloadPlaylistsLocked()
+        reloadDislikedLocked()
+        reloadAudioProfileCountLocked()
+    }
+
+    private fun reloadAudioProfileCountLocked() {
+        connection.prepareStatement("SELECT COUNT(*) FROM track_audio_profiles WHERE version = ?").use { ps ->
+            ps.setString(1, AUDIO_PROFILE_VERSION)
+            ps.executeQuery().use { rs ->
+                _audioProfileCount.value = if (rs.next()) rs.getInt(1) else 0
+            }
+        }
+    }
+
+    private fun reloadDislikedLocked() {
+        connection.createStatement().use { st ->
+            st.executeQuery("SELECT track_id FROM disliked_tracks").use { rs ->
+                _dislikedTrackIds.value = buildSet { while (rs.next()) add(rs.getString(1)) }
+            }
+        }
     }
 
     private fun reloadTracksLocked() {

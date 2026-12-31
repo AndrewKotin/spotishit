@@ -127,4 +127,17 @@ class QueueControllerTest {
         assertEquals(listOf("manual-a"), restored.state.value.manualUpNext.map { it.track.id })
         assertEquals(42_500L, snapshot.positionMs)
     }
+
+    @Test
+    fun `appendToContextQueue appends non-duplicates without shifting current index or manual lane`() {
+        val controller = QueueController(Random(11))
+        controller.setQueue(listOf(track("1"), track("2")), startIndex = 1)
+        controller.playNext(track("manual-1"))
+
+        val added = controller.appendToContextQueue(listOf(track("2"), track("3"), track("4"), track("3")))
+        assertEquals(2, added)
+        assertEquals(1, controller.state.value.currentIndex)
+        assertEquals(listOf("1", "2", "3", "4"), controller.state.value.items.map { it.track.id })
+        assertEquals(listOf("manual-1"), controller.state.value.manualUpNext.map { it.track.id })
+    }
 }

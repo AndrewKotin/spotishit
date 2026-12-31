@@ -13,6 +13,7 @@ package com.music.spotui.desktop.state
 
 import com.music.spotui.desktop.domain.model.AudioQualityTier
 import com.music.spotui.desktop.domain.model.Track
+import com.music.spotui.desktop.domain.net.DesktopProxyManager
 import com.music.spotui.desktop.domain.ports.ResolvedStream
 import com.music.spotui.desktop.domain.ports.StreamResolver
 import kotlinx.coroutines.CoroutineScope
@@ -256,9 +257,10 @@ class DownloadManager(
             add(outputFile.absolutePath)
         }
 
-        val proc = ProcessBuilder(cmd)
+        val pb = ProcessBuilder(cmd)
             .redirectError(ProcessBuilder.Redirect.PIPE)
-            .start()
+        DesktopProxyManager.applyToProcessBuilder(pb, resolved.uri)
+        val proc = pb.start()
 
         val stderr = StringBuilder()
         val drain = Thread({

@@ -520,6 +520,7 @@ class DualDeckAudioEngine(
         var transitionedTo: Pair<Track, Boolean>? = null
         var endedTrack: Track? = null
         var renderedFrames = 0
+        var barsToPublish: FloatArray? = null
 
         synchronized(lock) {
             val deckA = activeDeck
@@ -659,6 +660,16 @@ class DualDeckAudioEngine(
                         outBuf[i] *= fadeGain
                     }
                 }
+                if (spectrumConsumers.get() > 0) {
+                    val effVol = config.masterVolume * fadeGain
+                    val spectrumGainComp = if (effVol > 0.02f) (1f / effVol).coerceAtMost(25f) else 0f
+                    spectrum.pushSamples(outBuf, renderedFrames, 2, spectrumGainComp)
+                    val specNowNs = System.nanoTime()
+                    if (specNowNs - lastSpectrumPublishNs >= SPECTRUM_INTERVAL_NS) {
+                        lastSpectrumPublishNs = specNowNs
+                        barsToPublish = spectrum.computeBars()
+                    }
+                }
                 var peakL = 0f
                 var peakR = 0f
                 for (i in 0 until renderedFrames) {
@@ -688,13 +699,7 @@ class DualDeckAudioEngine(
 
         if (renderedFrames > 0) {
             sink.write(outBuf, renderedFrames)
-            if (spectrumConsumers.get() > 0) {
-                val nowNs = System.nanoTime()
-                if (nowNs - lastSpectrumPublishNs >= SPECTRUM_INTERVAL_NS) {
-                    lastSpectrumPublishNs = nowNs
-                    _spectrumBars.value = spectrum.analyze(outBuf, renderedFrames, 2)
-                }
-            }
+            barsToPublish?.let { _spectrumBars.value = it }
         }
         return renderedFrames
     }
@@ -873,7 +878,7 @@ class DualDeckAudioEngine(
     companion object {
         const val QUANTUM_FRAMES = 512
         private const val SNAPSHOT_INTERVAL_NS = 65_000_000L // ~15 Hz to keep Compose UI responsive
-        private const val SPECTRUM_INTERVAL_NS = 40_000_000L // ~25 Hz when a visualizer is mounted
+        private const val SPECTRUM_INTERVAL_NS = 33_000_000L // ~30 Hz when a visualizer is mounted
         private const val TELEMETRY_INTERVAL_NS = 500_000_000L // 2 Hz for Nerd Stats HUD
     }
 }

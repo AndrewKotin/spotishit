@@ -36,11 +36,18 @@ import org.mozilla.javascript.Undefined
 import java.io.Closeable
 import java.io.File
 import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Mozilla Rhino 1.8.1 runtime for Orpheon JavaScript extensions — engine-compatible with
@@ -63,6 +70,8 @@ class OrpheonEngine(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build(),
 ) : Closeable {
 
@@ -75,7 +84,7 @@ class OrpheonEngine(
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
 
     private val storageFile = File(dataDir, "${manifest.id}/storage.json")
-    private val storageMap = ConcurrentHashMap<String, String>()
+    private val storageMap = ConcurrentHashMap<String, JsonElement>()
 
     private var rhinoCx: RhinoContext? = null
     private var scope: Scriptable? = null
@@ -158,6 +167,7 @@ class OrpheonEngine(
         try {
             val cx = RhinoContext.enter()
             cx.languageVersion = RhinoContext.VERSION_ES6
+            @Suppress("DEPRECATION")
             cx.optimizationLevel = -1 // Interpreted mode: safer & no dynamic bytecode leaks
             // Prevent arbitrary Java reflection from inside sandboxed scripts
             cx.setClassShutter { false }
@@ -189,9 +199,21 @@ class OrpheonEngine(
         api.put("id", api, manifest.id)
         api.put("version", api, manifest.version)
         api.put("platform", api, "desktop")
+        api.put("apiVersion", api, 1)
+        api.put("locale", api, Locale.getDefault().toLanguageTag())
+        api.put(
+            "features",
+            api,
+            toJsValue(cx, sc, listOf("audio-source", "download-source", "lyrics", "http", "storage", "settings", "util")),
+        )
+        val extInfo = cx.newObject(sc) as NativeObject
+        extInfo.put("id", extInfo, manifest.id)
+        extInfo.put("name", extInfo, manifest.name)
+        extInfo.put("version", extInfo, manifest.version)
+        api.put("extension", api, extInfo)
 
-        // myspoti.registerHook(name, fn)
-        api.put("registerHook", api, jsFn { args ->
+        // myspoti.provide(name, fn) & legacy myspoti.registerHook(name, fn)
+        val registerHookFn = jsFn { args ->
             val name = args.getOrNull(0)?.toString()?.trim().orEmpty()
             val fn = args.getOrNull(1) as? Function
             if (name.isNotEmpty() && fn != null) {
@@ -199,6 +221,19 @@ class OrpheonEngine(
                 appendLog("DEBUG registered hook '$name'")
             }
             Undefined.instance
+        }
+        api.put("provide", api, registerHookFn)
+        api.put("registerHook", api, registerHookFn)
+
+        // myspoti.query(map)
+        api.put("query", api, jsFn { args ->
+            val map = fromJsValue(args.getOrNull(0)) as? Map<*, *> ?: return@jsFn ""
+            map.entries.mapNotNull { (k, v) ->
+                if (k == null || v == null) return@mapNotNull null
+                val ek = URLEncoder.encode(k.toString(), StandardCharsets.UTF_8).replace("+", "%20")
+                val ev = URLEncoder.encode(v.toString(), StandardCharsets.UTF_8).replace("+", "%20")
+                "$ek=$ev"
+            }.joinToString("&")
         })
 
         // myspoti.on(event, fn)
@@ -227,13 +262,14 @@ class OrpheonEngine(
         // myspoti.storage
         val storage = cx.newObject(sc) as NativeObject
         storage.put("get", storage, jsFn { args ->
-            val key = args.getOrNull(0)?.toString() ?: return@jsFn null
-            storageMap[key]
+            val key = args.getOrNull(0)?.toString() ?: return@jsFn Undefined.instance
+            val el = storageMap[key] ?: return@jsFn Undefined.instance
+            jsonElementToJs(cx, sc, el)
         })
         storage.put("set", storage, jsFn { args ->
             val key = args.getOrNull(0)?.toString() ?: return@jsFn Undefined.instance
-            val value = args.getOrNull(1)?.toString() ?: ""
-            storageMap[key] = value
+            val value = fromJsValue(args.getOrNull(1))
+            storageMap[key] = toJsonElement(value)
             saveStorage()
             Undefined.instance
         })
@@ -244,6 +280,45 @@ class OrpheonEngine(
             Undefined.instance
         })
         api.put("storage", api, storage)
+
+        // myspoti.util
+        val utilObj = cx.newObject(sc) as NativeObject
+        utilObj.put("sleep", utilObj, jsFn { args ->
+            val ms = ((args.getOrNull(0) as? Number)?.toLong() ?: 0L).coerceIn(0L, 2_000L)
+            Thread.sleep(ms)
+            Undefined.instance
+        })
+        utilObj.put("base64Encode", utilObj, jsFn { args ->
+            val text = args.getOrNull(0)?.toString().orEmpty()
+            Base64.getEncoder().encodeToString(text.toByteArray(StandardCharsets.UTF_8))
+        })
+        utilObj.put("base64Decode", utilObj, jsFn { args ->
+            val text = args.getOrNull(0)?.toString().orEmpty().trim()
+            runCatching {
+                String(Base64.getDecoder().decode(text), StandardCharsets.UTF_8)
+            }.getOrElse {
+                throw RhinoContext.reportRuntimeError("base64Decode: not base64")
+            }
+        })
+        utilObj.put("md5", utilObj, jsFn { args -> digestHex("MD5", args.getOrNull(0)?.toString().orEmpty()) })
+        utilObj.put("sha1", utilObj, jsFn { args -> digestHex("SHA-1", args.getOrNull(0)?.toString().orEmpty()) })
+        utilObj.put("sha256", utilObj, jsFn { args -> digestHex("SHA-256", args.getOrNull(0)?.toString().orEmpty()) })
+        utilObj.put("hmacSha256", utilObj, jsFn { args ->
+            val key = args.getOrNull(0)?.toString().orEmpty()
+            val text = args.getOrNull(1)?.toString().orEmpty()
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(key.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
+            mac.doFinal(text.toByteArray(StandardCharsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        })
+        api.put("util", api, utilObj)
+
+        // myspoti.work
+        val workObj = cx.newObject(sc) as NativeObject
+        workObj.put("whenOnline", workObj, jsFn {
+            emit("online", emptyMap())
+            Undefined.instance
+        })
+        api.put("work", api, workObj)
 
         // myspoti.settings
         val settingsObj = cx.newObject(sc) as NativeObject
@@ -262,16 +337,30 @@ class OrpheonEngine(
         })
         httpObj.put("post", httpObj, jsFn { args ->
             val url = args.getOrNull(0)?.toString().orEmpty()
-            val body = args.getOrNull(1)?.toString()
+            val bodyArg = args.getOrNull(1)
             val opts = fromJsValue(args.getOrNull(2)) as? Map<*, *> ?: emptyMap<String, Any?>()
-            executeHttp(cx, sc, "POST", url, body, opts)
+            executeHttp(cx, sc, "POST", url, bodyArg, opts)
         })
         httpObj.put("request", httpObj, jsFn { args ->
             val opts = fromJsValue(args.getOrNull(0)) as? Map<*, *> ?: emptyMap<String, Any?>()
             val method = opts["method"]?.toString()?.uppercase() ?: "GET"
             val url = opts["url"]?.toString().orEmpty()
-            val body = opts["body"]?.toString()
-            executeHttp(cx, sc, method, url, body, opts)
+            executeHttp(cx, sc, method, url, opts["body"], opts)
+        })
+        httpObj.put("all", httpObj, jsFn { args ->
+            val specs = (fromJsValue(args.getOrNull(0)) as? List<*>) ?: emptyList<Any?>()
+            if (specs.size > 4) {
+                throw RhinoContext.reportRuntimeError("http.all: at most 4 requests at once")
+            }
+            val arr = cx.newArray(sc, specs.size)
+            specs.forEachIndexed { idx, spec ->
+                val map = spec as? Map<*, *> ?: emptyMap<String, Any?>()
+                val method = map["method"]?.toString()?.uppercase() ?: "GET"
+                val url = map["url"]?.toString().orEmpty()
+                val res = executeHttp(cx, sc, method, url, map["body"], map)
+                arr.put(idx, arr, res)
+            }
+            arr
         })
         api.put("http", api, httpObj)
 
@@ -296,20 +385,31 @@ class OrpheonEngine(
         sc: Scriptable,
         method: String,
         url: String,
-        body: String?,
+        bodyArg: Any?,
         opts: Map<*, *>,
     ): Scriptable {
         val uri = runCatching { URI(url) }.getOrNull()
-        val host = uri?.host.orEmpty()
+        val host = uri?.host.orEmpty().lowercase()
         val scheme = uri?.scheme?.lowercase().orEmpty()
-        val allowed = when (scheme) {
-            "https" -> manifest.hostAllowed(host, exactOnly = false)
-            "http" -> manifest.hostAllowed(host, exactOnly = true)
-            else -> false
+        val explicitlyAllowedLocal = manifest.networkHosts.any { entry ->
+            val clean = entry.lowercase().trim()
+            !clean.startsWith("*") && clean == host
+        }
+        val allowed = when {
+            scheme != "https" && scheme != "http" -> false
+            isLocalOrPrivateHost(host) && !explicitlyAllowedLocal -> false
+            scheme == "https" -> manifest.hostAllowed(host, exactOnly = false)
+            else -> manifest.hostAllowed(host, exactOnly = true)
         }
         if (!allowed) {
-            appendLog("BLOCKED HTTP $method $url (host '$host' not in manifest network allowlist)")
-            return toJsValue(cx, sc, mapOf("status" to 403, "ok" to false, "body" to "", "error" to "Host not allowed by manifest")) as Scriptable
+            appendLog("BLOCKED HTTP $method $url (host '$host' not allowed by manifest / SSRF policy)")
+            return buildResponseObject(cx, sc, 403, emptyMap(), "", "Host not allowed by manifest")
+        }
+
+        val serializedBody: String? = when (bodyArg) {
+            null, Undefined.instance -> null
+            is String -> bodyArg
+            else -> toJsonElement(fromJsValue(bodyArg)).toString()
         }
 
         return runCatching {
@@ -320,27 +420,86 @@ class OrpheonEngine(
             }
             val contentType = headers?.entries
                 ?.firstOrNull { it.key.toString().equals("content-type", ignoreCase = true) }
-                ?.value?.toString() ?: "application/json"
+                ?.value?.toString() ?: "application/json; charset=utf-8"
             when (method) {
-                "POST", "PUT", "PATCH" -> builder.method(method, (body ?: "").toRequestBody(contentType.toMediaTypeOrNull()))
+                "POST", "PUT", "PATCH" -> builder.method(method, (serializedBody ?: "").toRequestBody(contentType.toMediaTypeOrNull()))
                 "DELETE" -> builder.delete()
                 else -> builder.get()
             }
             httpClient.newCall(builder.build()).execute().use { resp ->
-                val text = resp.body.string()
-                toJsValue(
-                    cx,
-                    sc,
-                    mapOf(
-                        "status" to resp.code,
-                        "ok" to resp.isSuccessful,
-                        "body" to text,
-                    ),
-                ) as Scriptable
+                val text = readBoundedBody(resp)
+                val respHeaders = LinkedHashMap<String, String>()
+                for (name in resp.headers.names()) {
+                    respHeaders[name.lowercase()] = resp.headers[name].orEmpty()
+                }
+                buildResponseObject(cx, sc, resp.code, respHeaders, text, null)
             }
         }.getOrElse { err ->
             appendLog("HTTP error $url: ${err.message}")
-            toJsValue(cx, sc, mapOf("status" to 0, "ok" to false, "body" to "", "error" to (err.message ?: "Network error"))) as Scriptable
+            buildResponseObject(cx, sc, 0, emptyMap(), "", err.message ?: "Network error")
+        }
+    }
+
+    private fun buildResponseObject(
+        cx: RhinoContext,
+        sc: Scriptable,
+        status: Int,
+        headers: Map<String, String>,
+        body: String,
+        error: String?,
+    ): Scriptable {
+        val obj = cx.newObject(sc) as NativeObject
+        obj.put("status", obj, status)
+        obj.put("ok", obj, status in 200..299)
+        obj.put("body", obj, body)
+        obj.put("headers", obj, toJsValue(cx, sc, headers))
+        if (error != null) obj.put("error", obj, error)
+        obj.put("json", obj, jsFn {
+            runCatching {
+                val parsed = json.parseToJsonElement(body)
+                jsonElementToJs(cx, sc, parsed)
+            }.getOrElse { Undefined.instance }
+        })
+        return obj
+    }
+
+    private fun digestHex(algorithm: String, text: String): String {
+        val digest = MessageDigest.getInstance(algorithm)
+        return digest.digest(text.toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun toJsonElement(value: Any?): JsonElement = when (value) {
+        null, Undefined.instance -> JsonNull
+        is JsonElement -> value
+        is Boolean -> JsonPrimitive(value)
+        is Number -> JsonPrimitive(value)
+        is String -> JsonPrimitive(value)
+        is Map<*, *> -> JsonObject(
+            value.entries.filter { it.key != null }.associate { (k, v) -> k.toString() to toJsonElement(v) },
+        )
+        is List<*> -> JsonArray(value.map(::toJsonElement))
+        else -> JsonPrimitive(value.toString())
+    }
+
+    private fun jsonElementToJs(cx: RhinoContext, sc: Scriptable, element: JsonElement): Any? = when (element) {
+        is JsonNull -> null
+        is JsonPrimitive -> when {
+            element.isString -> element.content
+            element.booleanOrNull != null -> element.booleanOrNull
+            element.longOrNull != null -> element.longOrNull
+            element.doubleOrNull != null -> element.doubleOrNull
+            else -> element.content
+        }
+        is JsonArray -> {
+            val arr = cx.newArray(sc, element.size)
+            element.forEachIndexed { idx, item -> arr.put(idx, arr, jsonElementToJs(cx, sc, item)) }
+            arr
+        }
+        is JsonObject -> {
+            val obj = cx.newObject(sc) as NativeObject
+            element.forEach { (k, v) -> obj.put(k, obj, jsonElementToJs(cx, sc, v)) }
+            obj
         }
     }
 
@@ -383,21 +542,40 @@ class OrpheonEngine(
     private fun loadStorage() {
         if (!storageFile.isFile) return
         runCatching {
-            val parsed = json.decodeFromString<Map<String, String>>(storageFile.readText(Charsets.UTF_8))
-            storageMap.putAll(parsed)
+            val obj = json.parseToJsonElement(storageFile.readText(Charsets.UTF_8)) as? JsonObject ?: return
+            obj.forEach { (k, v) -> storageMap[k] = v }
         }
     }
 
     private fun saveStorage() {
         runCatching {
             storageFile.parentFile?.mkdirs()
-            storageFile.writeText(json.encodeToString(storageMap.toMap()), Charsets.UTF_8)
+            val obj = JsonObject(storageMap.toMap())
+            storageFile.writeText(json.encodeToString(JsonObject.serializer(), obj), Charsets.UTF_8)
         }
     }
 
     private fun appendLog(line: String) {
         logs.add(line)
         while (logs.size > 200) logs.removeAt(0)
+    }
+
+    private fun readBoundedBody(resp: okhttp3.Response): String {
+        val body = resp.body ?: return ""
+        val stream = body.byteStream()
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > MAX_RESPONSE_BYTES) {
+                throw java.io.IOException("Response exceeds 5 MB limit")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toString(StandardCharsets.UTF_8.name())
     }
 
     override fun close() {
@@ -412,5 +590,26 @@ class OrpheonEngine(
             }.get(1, TimeUnit.SECONDS)
         }
         executor.shutdownNow()
+    }
+
+    companion object {
+        private const val MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+
+        internal fun isLocalOrPrivateHost(host: String): Boolean {
+            val name = host.lowercase().trim('[', ']')
+            if (name.isEmpty()) return true
+            if (name == "localhost" || name.endsWith(".localhost") || name.endsWith(".local")) return true
+            if (name.contains(':')) return true
+            val parts = name.split('.')
+            if (parts.size == 4 && parts.all { it.toIntOrNull() != null }) {
+                val first = parts[0].toInt()
+                val second = parts[1].toInt()
+                return first == 0 || first == 10 || first == 127 ||
+                    (first == 169 && second == 254) ||
+                    (first == 172 && second in 16..31) ||
+                    (first == 192 && second == 168)
+            }
+            return false
+        }
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
+import com.music.spotui.desktop.theme.LocalSpotishitStyle
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -234,10 +236,14 @@ fun SpotifyPillChip(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpotishitPalette.current
+    val style = LocalSpotishitStyle.current
+    val chipShape = RoundedCornerShape(style.controlRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     val bgColor = when {
         selected -> palette.textPrimary
+        style.isGlass && hovered -> palette.outline.copy(alpha = if (palette.isDark) 0.70f else 0.85f)
+        style.isGlass -> palette.surfaceSoft.copy(alpha = if (palette.isDark) 0.55f else 0.72f)
         hovered -> palette.outline
         else -> palette.surfaceSoft
     }
@@ -246,8 +252,17 @@ fun SpotifyPillChip(
     Box(
         modifier = modifier
             .height(32.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(chipShape)
             .background(bgColor)
+            .then(
+                if (style.isGlass && !selected) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = if (palette.isDark) Color.White.copy(alpha = 0.16f) else palette.outline,
+                        shape = chipShape,
+                    )
+                } else Modifier,
+            )
             .hoverable(interactionSource)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp),
@@ -427,6 +442,8 @@ fun SpotifyCard(
     contextMenuItems: List<Pair<String, () -> Unit>> = emptyList(),
 ) {
     val palette = LocalSpotishitPalette.current
+    val style = LocalSpotishitStyle.current
+    val cardShape = RoundedCornerShape(style.cardRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var hoverInitialized by remember { mutableStateOf(false) }
@@ -443,8 +460,23 @@ fun SpotifyCard(
         Column(
             modifier = Modifier
                 .width(artworkSize + 24.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (hovered) palette.surfaceRaised else Color.Transparent)
+                .clip(cardShape)
+                .background(
+                    when {
+                        hovered && style.isGlass -> palette.surfaceRaised.copy(alpha = if (palette.isDark) 0.62f else 0.78f)
+                        hovered -> palette.surfaceRaised
+                        else -> Color.Transparent
+                    },
+                )
+                .then(
+                    if (style.isGlass && hovered) {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = if (palette.isDark) Color.White.copy(alpha = 0.16f) else palette.outline,
+                            shape = cardShape,
+                        )
+                    } else Modifier,
+                )
                 .hoverable(interactionSource)
                 .then(if (contextMenuItems.isNotEmpty()) Modifier.onRightClick { menuOpen = true } else Modifier)
                 .clickable(onClick = onClick)
@@ -454,7 +486,7 @@ fun SpotifyCard(
                 ArtworkThumbnail(
                     artworkUrl = imageUrl,
                     size = artworkSize,
-                    shape = if (circular) CircleShape else RoundedCornerShape(6.dp),
+                    shape = if (circular) CircleShape else RoundedCornerShape(style.artworkRadius),
                 )
                 if (onPlayClick != null) {
                     androidx.compose.animation.AnimatedVisibility(
@@ -524,6 +556,9 @@ fun SpotifyQuickTile(
     contextMenuItems: List<Pair<String, () -> Unit>> = emptyList(),
 ) {
     val palette = LocalSpotishitPalette.current
+    val style = LocalSpotishitStyle.current
+    val tileRadius = style.artworkRadius.coerceAtLeast(2.dp)
+    val tileShape = RoundedCornerShape(tileRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var hoverInitialized by remember { mutableStateOf(false) }
@@ -541,8 +576,24 @@ fun SpotifyQuickTile(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(if (hovered) palette.surfaceRaised else palette.surfaceSoft.copy(alpha = 0.78f))
+                .clip(tileShape)
+                .background(
+                    when {
+                        hovered && style.isGlass -> palette.surfaceRaised.copy(alpha = if (palette.isDark) 0.65f else 0.82f)
+                        hovered -> palette.surfaceRaised
+                        style.isGlass -> palette.surfaceSoft.copy(alpha = if (palette.isDark) 0.50f else 0.68f)
+                        else -> palette.surfaceSoft.copy(alpha = 0.78f)
+                    },
+                )
+                .then(
+                    if (style.isGlass) {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = if (palette.isDark) Color.White.copy(alpha = 0.14f) else palette.outline.copy(alpha = 0.55f),
+                            shape = tileShape,
+                        )
+                    } else Modifier,
+                )
                 .hoverable(interactionSource)
                 .then(if (contextMenuItems.isNotEmpty()) Modifier.onRightClick { menuOpen = true } else Modifier)
                 .clickable(onClick = onClick),
@@ -559,7 +610,7 @@ fun SpotifyQuickTile(
                 ArtworkThumbnail(
                     artworkUrl = imageUrl,
                     size = 56.dp,
-                    shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp),
+                    shape = RoundedCornerShape(topStart = tileRadius, bottomStart = tileRadius),
                 )
             }
             Spacer(Modifier.width(12.dp))

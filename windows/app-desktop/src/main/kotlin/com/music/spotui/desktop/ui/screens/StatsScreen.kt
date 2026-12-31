@@ -91,10 +91,10 @@ fun StatsScreen(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Статистика прослушиваний", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = palette.textPrimary)
                 Text(
                     "Считает все прослушанные треки (Spotify и локальные) по правилам Last.fm / ListenBrainz.",

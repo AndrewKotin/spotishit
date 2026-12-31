@@ -15,6 +15,7 @@ import org.jflac.FLACDecoder
 import org.jflac.PCMProcessor
 import org.jflac.metadata.StreamInfo
 import org.jflac.util.ByteData
+import com.music.spotui.desktop.domain.net.DesktopProxyManager
 import java.io.BufferedInputStream
 import java.io.Closeable
 import java.io.File
@@ -425,9 +426,10 @@ class FfmpegPcmSource(
             add(sampleRateHz.toString())
             add("pipe:1")
         }
-        val proc = ProcessBuilder(cmd)
+        val pb = ProcessBuilder(cmd)
             .redirectError(ProcessBuilder.Redirect.PIPE)
-            .start()
+        DesktopProxyManager.applyToProcessBuilder(pb, inputUri)
+        val proc = pb.start()
         process = proc
         stdout = BufferedInputStream(proc.inputStream, 65_536)
         // Drain stderr on a daemon thread so FFmpeg never deadlocks on a full 4 KB Windows pipe buffer.

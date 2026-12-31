@@ -26,6 +26,9 @@ import com.music.spotui.desktop.audio.mixer.AutomixPlanner
 import com.music.spotui.desktop.audio.mixer.AutomixTransitionPlan
 import com.music.spotui.desktop.audio.mixer.DualDeckAudioEngine
 import com.music.spotui.desktop.audio.mixer.JavaSoundAudioSink
+import com.music.spotui.desktop.audio.profile.AudioProfileAnalyzer
+import com.music.spotui.desktop.audio.profile.AudioProfileModelManager
+import com.music.spotui.desktop.audio.profile.AudioProfileModelState
 import com.music.spotui.desktop.data.cache.DiskSmartCache
 import com.music.spotui.desktop.data.db.SqliteLibraryRepository
 import com.music.spotui.desktop.data.local.LocalMusicScanner
@@ -36,14 +39,25 @@ import com.music.spotui.desktop.domain.model.AudioQualityTier
 import com.music.spotui.desktop.domain.model.ListeningStatsSummary
 import com.music.spotui.desktop.domain.model.LyricsDocument
 import com.music.spotui.desktop.domain.model.PersistedPlaybackSession
+import com.music.spotui.desktop.domain.model.Playlist
 import com.music.spotui.desktop.domain.model.PlaybackSnapshot
 import com.music.spotui.desktop.domain.model.PlaybackStatus
 import com.music.spotui.desktop.domain.model.QueueState
 import com.music.spotui.desktop.domain.model.RepeatMode
+import com.music.spotui.desktop.domain.net.DesktopProxyManager
 import com.music.spotui.desktop.domain.model.Track
 import com.music.spotui.desktop.domain.model.TrackSourceType
 import com.music.spotui.desktop.domain.ports.ResolvedStream
 import com.music.spotui.desktop.domain.queue.QueueController
+import com.music.spotui.desktop.domain.recommendation.CuratedPlaylistTrack
+import com.music.spotui.desktop.domain.recommendation.RecommendationEngine
+import com.music.spotui.desktop.domain.recommendation.TASTE_WINDOW_MS
+import com.music.spotui.desktop.domain.recommendation.TasteProfile
+import com.music.spotui.desktop.domain.recommendation.WaveCandidate
+import com.music.spotui.desktop.domain.recommendation.WaveCandidateSource
+import com.music.spotui.desktop.domain.recommendation.WaveCharacterMode
+import com.music.spotui.desktop.domain.recommendation.WaveFeedbackEvent
+import com.music.spotui.desktop.domain.recommendation.WaveSessionState
 import com.music.spotui.desktop.extensions.host.DesktopExtensionHost
 import com.music.spotui.desktop.lyrics.meaning.GeniusMeaningService
 import com.music.spotui.desktop.lyrics.resolver.DesktopLyricsResolver
@@ -53,6 +67,10 @@ import com.music.spotui.desktop.platform.MediaKeyAction
 import com.music.spotui.desktop.platform.NoOpDesktopPlatform
 import com.music.spotui.desktop.platform.windows.WindowsDesktopPlatform
 import com.music.spotui.desktop.streaming.BestPartService
+import com.music.spotui.desktop.streaming.DriveCloudSong
+import com.music.spotui.desktop.streaming.GoogleDriveSyncManager
+import com.music.spotui.desktop.streaming.StreamingServicesManager
+import com.music.spotui.desktop.theme.SkinManager
 import com.music.spotui.desktop.streaming.LibriVoxBook
 import com.music.spotui.desktop.streaming.LibriVoxService
 import com.music.spotui.desktop.streaming.SponsorSegment
@@ -65,6 +83,7 @@ import com.music.spotui.desktop.streaming.SpotifySessionManager
 import com.music.spotui.desktop.streaming.TrackHeatmap
 import com.music.spotui.desktop.streaming.YouTubeStreamResolver
 import com.music.spotui.desktop.streaming.scrobble.DesktopScrobbler
+import androidx.compose.ui.graphics.ImageBitmap
 import com.music.spotui.desktop.ui.components.DesktopArtworkLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -72,6 +91,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,12 +99,51 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.net.URI
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.Closeable
 import java.io.File
+import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
+
+enum class WaveMood(
+    val label: String,
+    val searchHint: String,
+    val primaryColor: Long,
+    val secondaryColor: Long,
+    val audioKey: String,
+) {
+    ANY("Любое", "", 0xFFE11D48, 0xFFFF6B35, ""),
+    RELAX("Релакс", "ambient chillout downtempo relax", 0xFF06B6D4, 0xFF3B82F6, "relax"),
+    CALM("Спокойное", "lofi calm acoustic soft", 0xFF0EA5E9, 0xFF6366F1, "calm"),
+    WORK("Работа", "focus instrumental study deep work", 0xFF10B981, 0xFF0EA5E9, "work"),
+    PARTY("Вечеринка", "party club dance house upbeat", 0xFFEC4899, 0xFFF59E0B, "party"),
+    DRIVE("Драйв", "phonk rock electronic workout drive", 0xFFFF2E55, 0xFFFF9F1C, "drive"),
+    SPORT("Спорт", "workout gym cardio hype trap", 0xFFEF4444, 0xFFF97316, "sport"),
+}
+
+data class AudioProfileWorkerState(
+    val running: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    val currentTrackTitle: String = "",
+)
+
+enum class WaveCharacter(val label: String) {
+    DEFAULT("По вкусу"),
+    FAVORITE("Любимое"),
+    DISCOVERY("Незнакомое"),
+    POPULAR("Популярное");
+
+    fun toMode(): WaveCharacterMode = when (this) {
+        DEFAULT -> WaveCharacterMode.DEFAULT
+        FAVORITE -> WaveCharacterMode.FAVORITE
+        DISCOVERY -> WaveCharacterMode.DISCOVERY
+        POPULAR -> WaveCharacterMode.POPULAR
+    }
+}
 
 /**
  * Central desktop application container & playback coordinator connecting Domain, Audio Engine,
@@ -104,6 +163,7 @@ class AppContainer(
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
     val settingsRepository = JsonSettingsRepository(File(appDataDir, "settings.json"))
+    val skinManager = SkinManager(File(appDataDir, "skins"))
     val libraryRepository = SqliteLibraryRepository(File(appDataDir, "library.db"))
     val localScanner = LocalMusicScanner(File(appDataDir, "cache/artwork"))
     val smartCache = DiskSmartCache(
@@ -119,9 +179,31 @@ class AppContainer(
     // Spotify Auth, Catalog & built-in YouTube Audio Stream Resolver
     val spotifySession = SpotifySessionManager(File(appDataDir, "spotify-session.json"))
     val spotifyCatalog = SpotifyCatalogService(spotifySession)
+    val googleDrive = GoogleDriveSyncManager(
+        authFile = File(appDataDir, "google-drive-auth.json"),
+        onToast = ::showToast,
+    )
+    val streamingServices = StreamingServicesManager(
+        storeFile = File(appDataDir, "services-auth.json"),
+        onToast = ::showToast,
+    )
+    private val driveCacheDir = File(appDataDir, "cache/drive").apply { mkdirs() }
     val youtubeResolver = YouTubeStreamResolver(
         videoMapFile = File(appDataDir, "cache/yt-video-map.json"),
     )
+    val musicVideoPlayer = MusicVideoPlayer(
+        scope = scope,
+        resolver = youtubeResolver,
+        ffmpegPathProvider = { ffmpegBootstrap.resolveExecutable(settingsRepository.settings.value.ffmpegPath) },
+        positionMsProvider = { audioEngine.snapshot.value.positionMs },
+        isPlayingProvider = { audioEngine.snapshot.value.isPlaying },
+        isOfflineProvider = { settingsRepository.settings.value.offlineMode || !networkMonitor.isOnline.value },
+        onToast = { showToast(it) },
+    )
+    val musicVideoState: StateFlow<MusicVideoState>
+        get() = musicVideoPlayer.state
+    val musicVideoFrame: StateFlow<ImageBitmap?>
+        get() = musicVideoPlayer.currentFrame
     private val spotifySnapshotFile = File(appDataDir, "cache/spotify-snapshot.json")
 
     @Serializable
@@ -219,6 +301,47 @@ class AppContainer(
 
     private val _currentContextTitle = MutableStateFlow("")
     val currentContextTitle: StateFlow<String> = _currentContextTitle.asStateFlow()
+
+    private val _activeWaveMood = MutableStateFlow(WaveMood.ANY)
+    val activeWaveMood: StateFlow<WaveMood> = _activeWaveMood.asStateFlow()
+
+    private val _activeWaveCharacter = MutableStateFlow(WaveCharacter.DEFAULT)
+    val activeWaveCharacter: StateFlow<WaveCharacter> = _activeWaveCharacter.asStateFlow()
+
+    private val _waveLoading = MutableStateFlow(false)
+    val waveLoading: StateFlow<Boolean> = _waveLoading.asStateFlow()
+
+    val dislikedTrackIds: StateFlow<Set<String>> = libraryRepository.dislikedTrackIds
+    val audioProfileCount: StateFlow<Int> = libraryRepository.audioProfileCount
+
+    val audioProfileModels = AudioProfileModelManager(File(appDataDir, "models/audio-profile"))
+    val audioProfileAnalyzer = AudioProfileAnalyzer(
+        modelManager = audioProfileModels,
+        ffmpegPathProvider = { ffmpegBootstrap.resolveExecutable(settingsRepository.settings.value.ffmpegPath) },
+    )
+    val audioProfileModelState: StateFlow<AudioProfileModelState> = audioProfileModels.state
+    private val _audioProfileWorkerState = MutableStateFlow(AudioProfileWorkerState())
+    val audioProfileWorkerState: StateFlow<AudioProfileWorkerState> = _audioProfileWorkerState.asStateFlow()
+    private val audioProfileQueue = Channel<Pair<Track, File>>(capacity = 64)
+    private val audioProfileInFlight = ConcurrentHashMap.newKeySet<String>()
+    private var audioProfileScanJob: Job? = null
+
+    private val tasteCacheLock = Any()
+    @Volatile private var cachedTasteProfile: TasteProfile? = null
+    @Volatile private var cachedTasteProfileAtMs: Long = 0L
+
+    private val waveSessionLock = Any()
+    private var activeWaveSession: WaveSessionState = WaveSessionState()
+    private var waveLaunchJob: Job? = null
+    private var waveReplenishJob: Job? = null
+    @Volatile private var isPersonalWaveActive: Boolean = false
+
+    private val feedbackLock = Any()
+    private var trackedTrack: Track? = null
+    private var trackedSourceContext: String = "other"
+    private var trackedMaxPositionMs: Long = 0L
+    private var trackedDurationMs: Long = 0L
+    private var trackedRecorded: Boolean = false
 
     private val artistOverviewCache = ConcurrentHashMap<String, SpotifyArtistOverview>()
     private val _currentArtistOverview = MutableStateFlow<SpotifyArtistOverview?>(null)
@@ -329,11 +452,18 @@ class AppContainer(
     private var standbyJob: Job? = null
     private var speculativePrefetchJob: Job? = null
     private var playJob: Job? = null
+    private var autoBackupJob: Job? = null
+    @Volatile
+    private var lastAutoBackupHash: Int = 0
     private var pendingResumePositionMs: Long = 0L
     private var lastScrobblePlaying: Boolean = false
+    @Volatile
+    private var consecutiveStreamFailures: Int = 0
     private var lastNonZeroVolume: Float = settingsRepository.settings.value.audio.masterVolume.takeIf { it > 0.01f } ?: 0.85f
 
     init {
+        val initialSettings = settingsRepository.settings.value
+        DesktopProxyManager.configure(initialSettings.proxyMode, initialSettings.manualProxyUrl)
         DesktopArtworkLoader.diskCacheDir = File(appDataDir, "cache/artwork").apply { mkdirs() }
         audioEngine.karaoke.setModelDir(File(appDataDir, "karaoke"))
         audioEngine.updateConfig(settingsRepository.settings.value.audio)
@@ -343,6 +473,9 @@ class AppContainer(
             }
 
             override fun onTrackTransitioned(newTrack: Track, promotedFromStandby: Boolean) {
+                if (promotedFromStandby) {
+                    flushTrackedFeedback(completedOverride = true)
+                }
                 if (sleepTimer.consumeEndOfTrackIfArmed()) {
                     audioEngine.setPlaying(false)
                     showToast("Таймер сна: трек завершён, воспроизведение остановлено")
@@ -356,6 +489,7 @@ class AppContainer(
             }
 
             override fun onTrackEnded(track: Track) {
+                flushTrackedFeedback(completedOverride = true)
                 if (sleepTimer.consumeEndOfTrackIfArmed()) {
                     audioEngine.setPlaying(false)
                     showToast("Таймер сна: трек завершён, воспроизведение остановлено")
@@ -363,7 +497,10 @@ class AppContainer(
                 }
                 scope.launch {
                     val next = queueController.advanceNext(manualSkip = false)
-                    if (next != null) startTrack(next)
+                    if (next != null) {
+                        startTrack(next)
+                        maybeReplenishWaveQueue()
+                    }
                 }
             }
 
@@ -405,6 +542,20 @@ class AppContainer(
         loadPodcastProgress()
         restorePlaybackSession()
 
+        // Single-threaded low-priority background worker for on-device Discogs-EffNet analysis
+        scope.launch(Dispatchers.IO) {
+            for ((t, file) in audioProfileQueue) {
+                try {
+                    if (!audioProfileModels.isReady() || libraryRepository.hasAudioProfile(t.id)) continue
+                    val res = audioProfileAnalyzer.analyzeFile(t.id, file)
+                    res.onSuccess { libraryRepository.saveAudioProfile(it) }
+                } catch (_: Throwable) {
+                } finally {
+                    audioProfileInFlight.remove(t.id)
+                }
+            }
+        }
+
         // Load initial local listening stats
         refreshListeningStats(0L)
 
@@ -417,6 +568,12 @@ class AppContainer(
                 val track = snap.currentTrack
                 if (snap.isPlaying && track != null) {
                     val pos = snap.positionMs
+                    synchronized(feedbackLock) {
+                        if (trackedTrack?.id == track.id) {
+                            if (pos > trackedMaxPositionMs) trackedMaxPositionMs = pos
+                            if (snap.durationMs > 0L) trackedDurationMs = snap.durationMs
+                        }
+                    }
                     // Auto-skip SponsorBlock segments in podcast episodes
                     if (track.id.startsWith("episode:") && settingsRepository.settings.value.sponsorSkipEnabled) {
                         val epId = track.id.removePrefix("episode:")
@@ -454,11 +611,28 @@ class AppContainer(
             }
         }
 
-        // Keep audio engine & cache synced with Settings changes
+        // Refresh Google Drive account, backups and cloud songs silently if already signed in
+        if (googleDrive.hasSavedSession()) {
+            scope.launch { googleDrive.refreshAll() }
+        }
+
+        // Keep audio engine, cache & proxy synced with Settings changes
         scope.launch {
+            var isFirstEmission = true
+            var lastProxyMode = settingsRepository.settings.value.proxyMode
+            var lastManualProxy = settingsRepository.settings.value.manualProxyUrl
             settingsRepository.settings.collect { settings ->
                 if (settings.audio.masterVolume > 0.01f) {
                     lastNonZeroVolume = settings.audio.masterVolume
+                }
+                if (settings.proxyMode != lastProxyMode || settings.manualProxyUrl != lastManualProxy) {
+                    lastProxyMode = settings.proxyMode
+                    lastManualProxy = settings.manualProxyUrl
+                    DesktopProxyManager.configure(settings.proxyMode, settings.manualProxyUrl)
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { com.metrolist.innertube.InnerTube.connections.evictAll() }
+                        runCatching { com.metrolist.spotify.Spotify.closeIdleConnections() }
+                    }
                 }
                 audioEngine.updateConfig(settings.audio)
                 smartCache.updateLimitMb(settings.cacheLimitMb)
@@ -469,6 +643,17 @@ class AppContainer(
                 } else {
                     lanServer.stop()
                 }
+                if (isFirstEmission) {
+                    isFirstEmission = false
+                } else {
+                    scheduleAutoBackupIfEnabled()
+                }
+            }
+        }
+        scope.launch {
+            var firstPlaylists = true
+            libraryRepository.playlists.collect {
+                if (firstPlaylists) firstPlaylists = false else scheduleAutoBackupIfEnabled()
             }
         }
 
@@ -797,47 +982,60 @@ class AppContainer(
         playFromList(tracks, startChapterIndex.coerceIn(0, tracks.lastIndex), contextTitle = book.title)
     }
 
-    fun openMusicVideoForTrack(track: Track) {
-        scope.launch {
-            showToast("Поиск клипа для «${track.title}»…")
-            val videoId = youtubeResolver.resolveMusicVideoId(track)
-            if (videoId.isNullOrBlank()) {
-                showToast("Не удалось найти клип на YouTube")
-                return@launch
-            }
-            val sec = (audioEngine.snapshot.value.positionMs / 1000L).coerceAtLeast(0L)
-            val url = "https://www.youtube.com/watch?v=$videoId&t=${sec}s"
-            audioEngine.setPlaying(false)
-            val browser = SpotifyBrowserLoginHelper.findSupportedBrowser()
-            val opened = if (browser != null) {
-                runCatching {
-                    ProcessBuilder(browser.absolutePath, "--app=$url", "--window-size=1024,620").start()
-                }.isSuccess
-            } else false
-            if (!opened) {
-                runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(url)) }
-            }
-        }
+    fun toggleMusicVideo() {
+        musicVideoPlayer.toggle()
     }
 
     suspend fun generateVibePlaylist(
         seedQuery: String,
         targetCount: Int = 20,
     ): Result<List<Track>> = runCatching {
+        val profile = getTasteProfile()
         val searchRes = spotifyCatalog.search(seedQuery, limit = 15).getOrThrow()
         val baseTracks = searchRes.tracks?.items.orEmpty()
             .filter { it.id.isNotBlank() }
             .map { it.toDesktopTrack() }
-        val pool = LinkedHashMap<String, Track>()
-        baseTracks.forEach { pool[it.id] = it }
-        val seeds = baseTracks.mapNotNull { it.spotifyTrackId }.take(2)
+        val pool = LinkedHashMap<String, WaveCandidate>()
+        baseTracks.forEachIndexed { idx, t ->
+            pool[t.id] = WaveCandidate(t, WaveCandidateSource.MOOD, idx, baseTracks.size, moodMatched = true)
+        }
+        val seeds = baseTracks.mapNotNull { it.spotifyTrackId?.takeIf { id -> id.isNotBlank() } }.take(2)
         for (sid in seeds) {
-            spotifyCatalog.getRecommendedTracks(sid).getOrNull()?.forEach { pool.putIfAbsent(it.id, it) }
-            if (pool.size < targetCount) {
-                spotifyCatalog.getTrackRadio(sid, limit = 25).getOrNull()?.forEach { pool.putIfAbsent(it.id, it) }
+            spotifyCatalog.getRecommendedTracks(sid).getOrNull()?.let { recs ->
+                recs.forEachIndexed { idx, t ->
+                    pool.putIfAbsent(t.id, WaveCandidate(t, WaveCandidateSource.MOOD, idx, recs.size, moodMatched = true))
+                }
+            }
+            if (pool.size < targetCount * 2) {
+                spotifyCatalog.getTrackRadio(sid, limit = 25).getOrNull()?.let { radio ->
+                    radio.forEachIndexed { idx, t ->
+                        pool.putIfAbsent(t.id, WaveCandidate(t, WaveCandidateSource.EXPLORE, idx, radio.size))
+                    }
+                }
             }
         }
-        pool.values.toList().shuffled().take(targetCount.coerceIn(5, 40))
+        val count = targetCount.coerceIn(5, 40)
+        val candidates = pool.values.toList()
+        val audioProfiles = libraryRepository.getAllAudioProfiles()
+        val likedIds = _likedTrackIds.value
+        val (picked, _) = RecommendationEngine.pickWaveBatch(
+            candidates = candidates,
+            profile = profile,
+            limit = count,
+            likedIds = likedIds,
+            audioProfiles = audioProfiles,
+        )
+        if (picked.isNotEmpty()) {
+            picked
+        } else {
+            RecommendationEngine.pickWaveBatch(
+                candidates = candidates,
+                profile = TasteProfile(),
+                limit = count,
+                likedIds = likedIds,
+                audioProfiles = audioProfiles,
+            ).first
+        }
     }
 
     private fun loadPodcastProgress() {
@@ -1087,11 +1285,21 @@ class AppContainer(
         }
     }
 
-    fun playFromList(tracks: List<Track>, startIndex: Int, contextTitle: String? = null) {
+    fun playFromList(
+        tracks: List<Track>,
+        startIndex: Int,
+        contextTitle: String? = null,
+        personalWave: Boolean = false,
+    ) {
+        flushTrackedFeedback()
         pendingResumePositionMs = 0L
-        if (contextTitle != null) {
-            _currentContextTitle.value = contextTitle
+        consecutiveStreamFailures = 0
+        isPersonalWaveActive = personalWave
+        if (!personalWave) {
+            waveReplenishJob?.cancel()
+            waveReplenishJob = null
         }
+        _currentContextTitle.value = contextTitle ?: ""
         val first = queueController.setQueue(tracks, startIndex) ?: return
         persistPlaybackSessionAsync()
         launchStartTrack(first)
@@ -1103,18 +1311,646 @@ class AppContainer(
         if (idx >= 0) playFromList(all, idx) else playFromList(listOf(track), 0)
     }
 
-    fun startSongRadio(track: Track) {
-        val sid = track.spotifyTrackId ?: return
-        showToast("Загрузка радио для '${track.title}'…")
+    fun startSongRadio(track: Track) = startWaveForTrack(track)
+
+    /** Marks a track as disliked persistently, records a negative wave signal, and skips if active. */
+    fun dislikeTrack(track: Track) {
         scope.launch {
-            spotifyCatalog.getTrackRadio(sid)
-                .onSuccess { tracks ->
-                    if (tracks.isNotEmpty()) playFromList(tracks, 0, contextTitle = "${track.displayArtist}: радио")
-                    else showToast("Радио не найдено для '${track.title}'")
-                }
-                .onFailure { showToast("Ошибка радио: ${it.message}") }
+            libraryRepository.setDisliked(track, true)
+            libraryRepository.recordWaveFeedback(
+                WaveFeedbackEvent(
+                    trackId = track.id,
+                    title = track.title,
+                    artist = track.displayArtist,
+                    album = track.album,
+                    year = RecommendationEngine.extractYear(track),
+                    spotifyTrackId = track.spotifyTrackId,
+                    spotifyArtistId = track.spotifyArtistId,
+                    sourceContext = "wave",
+                    playedMs = 0L,
+                    durationMs = track.durationMs,
+                    completed = false,
+                    createdAtMs = System.currentTimeMillis(),
+                )
+            )
+            synchronized(waveSessionLock) {
+                activeWaveSession = activeWaveSession.recordFeedback(track.displayArtist, 0.0)
+            }
+            invalidateTasteCache()
+        }
+        showToast("Не нравится: учтём в рекомендациях")
+        if (audioEngine.snapshot.value.currentTrack?.id == track.id) {
+            synchronized(feedbackLock) { trackedRecorded = true }
+            skipNext()
         }
     }
+
+    /** Launches «Моя волна» — a similar-music playlist seeded by a single track (Spotify or local). */
+    fun startWaveForTrack(track: Track) {
+        isPersonalWaveActive = false
+        showToast("Запуск «Моей волны» по треку «${track.title}»…")
+        scope.launch {
+            runCatching {
+                val profile = getTasteProfile()
+                val seedId = track.spotifyTrackId?.takeIf { it.isNotBlank() }
+                    ?: spotifyCatalog.search("${track.title} ${track.displayArtist}", limit = 5)
+                        .getOrNull()
+                        ?.tracks?.items?.firstOrNull { it.id.isNotBlank() }?.id
+                val pool = ArrayList<WaveCandidate>()
+                if (seedId != null) {
+                    spotifyCatalog.getRecommendedTracks(seedId).getOrNull()?.let { recs ->
+                        recs.forEachIndexed { idx, t ->
+                            pool.add(WaveCandidate(t, WaveCandidateSource.SEEDED, idx, recs.size))
+                        }
+                    }
+                    spotifyCatalog.getTrackRadio(seedId, limit = 30).getOrNull()?.let { radio ->
+                        radio.forEachIndexed { idx, t ->
+                            pool.add(WaveCandidate(t, WaveCandidateSource.SEEDED, idx, radio.size))
+                        }
+                    }
+                }
+                if (pool.size < 8 && track.displayArtist.isNotBlank()) {
+                    val items = spotifyCatalog.search(track.displayArtist, limit = 15)
+                        .getOrNull()?.tracks?.items.orEmpty()
+                        .filter { it.id.isNotBlank() }
+                    items.forEachIndexed { idx, it ->
+                        pool.add(WaveCandidate(it.toDesktopTrack(), WaveCandidateSource.SEEDED, idx, items.size))
+                    }
+                }
+                val seedArtists = setOf(RecommendationEngine.normalizeArtistKey(track.displayArtist))
+                val audioProfiles = libraryRepository.getAllAudioProfiles()
+                val similar = RecommendationEngine.rankSeededWave(
+                    candidates = pool,
+                    seedArtistKeys = seedArtists,
+                    profile = profile,
+                    excludeIds = setOf(track.id),
+                    likedIds = _likedTrackIds.value,
+                    limit = 28,
+                    seedTrackId = track.id,
+                    audioProfiles = audioProfiles,
+                )
+                if (similar.isEmpty()) {
+                    showToast("Похожие треки не найдены для «${track.title}»")
+                    return@runCatching
+                }
+                val wave = if (currentTrack.value?.id == track.id) similar else listOf(track) + similar
+                playFromList(wave, 0, contextTitle = "Моя волна: ${track.title}")
+            }.onFailure {
+                showToast("Не удалось запустить «Мою волну»: ${it.message}")
+            }
+        }
+    }
+
+    /** Launches «Моя волна» seeded by an artist's top tracks and related artists. */
+    fun startWaveForArtist(artistId: String, artistName: String, seedTracks: List<Track> = emptyList()) {
+        isPersonalWaveActive = false
+        val label = artistName.ifBlank { "исполнителю" }
+        showToast("Запуск «Моей волны» по исполнителю $label…")
+        scope.launch {
+            runCatching {
+                val profile = getTasteProfile()
+                val overview = if (artistId.isNotBlank() && (seedTracks.isEmpty() || artistId.length > 5)) {
+                    spotifyCatalog.getArtistOverview(artistId).getOrNull()
+                } else null
+                val topTracks = seedTracks.ifEmpty {
+                    overview?.topTracks.orEmpty().map { it.track.toDesktopTrack() }
+                }
+                val pool = ArrayList<WaveCandidate>()
+                val seeds = topTracks.mapNotNull { it.spotifyTrackId?.takeIf { id -> id.isNotBlank() } }.distinct().take(3)
+                for (sid in seeds) {
+                    spotifyCatalog.getRecommendedTracks(sid).getOrNull()?.let { recs ->
+                        recs.forEachIndexed { idx, t ->
+                            pool.add(WaveCandidate(t, WaveCandidateSource.SEEDED, idx, recs.size))
+                        }
+                    }
+                    spotifyCatalog.getTrackRadio(sid, limit = 25).getOrNull()?.let { radio ->
+                        radio.forEachIndexed { idx, t ->
+                            pool.add(WaveCandidate(t, WaveCandidateSource.SEEDED, idx, radio.size))
+                        }
+                    }
+                }
+                topTracks.forEachIndexed { idx, t ->
+                    pool.add(WaveCandidate(t, WaveCandidateSource.SEEDED, idx, topTracks.size))
+                }
+                if (pool.size < 20) {
+                    val relatedNames = overview?.relatedArtists.orEmpty().map { it.name }.filter { it.isNotBlank() }.take(2)
+                    for (relName in relatedNames) {
+                        val items = spotifyCatalog.search(relName, limit = 8)
+                            .getOrNull()?.tracks?.items.orEmpty()
+                            .filter { it.id.isNotBlank() }
+                        items.forEachIndexed { idx, it ->
+                            pool.add(WaveCandidate(it.toDesktopTrack(), WaveCandidateSource.EXPLORE, idx, items.size))
+                        }
+                    }
+                }
+                if (pool.size < 8 && artistName.isNotBlank()) {
+                    val items = spotifyCatalog.search(artistName, limit = 15)
+                        .getOrNull()?.tracks?.items.orEmpty()
+                        .filter { it.id.isNotBlank() }
+                    items.forEachIndexed { idx, it ->
+                        pool.add(WaveCandidate(it.toDesktopTrack(), WaveCandidateSource.SEEDED, idx, items.size))
+                    }
+                }
+                val seedArtists = setOf(RecommendationEngine.normalizeArtistKey(artistName))
+                val audioProfiles = libraryRepository.getAllAudioProfiles()
+                val wave = RecommendationEngine.rankSeededWave(
+                    candidates = pool,
+                    seedArtistKeys = seedArtists,
+                    profile = profile,
+                    likedIds = _likedTrackIds.value,
+                    limit = 30,
+                    seedTrackId = topTracks.firstOrNull()?.id,
+                    audioProfiles = audioProfiles,
+                )
+                if (wave.isEmpty()) {
+                    showToast("Не удалось подобрать похожие треки для $label")
+                    return@runCatching
+                }
+                playFromList(wave, 0, contextTitle = "Моя волна: $label")
+            }.onFailure {
+                showToast("Не удалось запустить «Мою волну»: ${it.message}")
+            }
+        }
+    }
+
+    /** Launches «Моя волна» seeded by spread-out tracks from an album. */
+    fun startWaveForAlbum(
+        albumId: String,
+        albumName: String,
+        artistName: String = "",
+        seedTracks: List<Track> = emptyList(),
+    ) {
+        isPersonalWaveActive = false
+        val label = albumName.ifBlank { "альбому" }
+        showToast("Запуск «Моей волны» по альбому «$label»…")
+        scope.launch {
+            runCatching {
+                val profile = getTasteProfile()
+                val albumTracks = seedTracks.ifEmpty {
+                    if (albumId.isNotBlank()) spotifyCatalog.getAlbumDetails(albumId).getOrNull()?.second.orEmpty()
+                    else emptyList()
+                }
+                val pickedSeeds = if (albumTracks.size <= 3) {
+                    albumTracks
+                } else {
+                    listOf(albumTracks.first(), albumTracks[albumTracks.size / 2], albumTracks.last())
+                }.mapNotNull { it.spotifyTrackId?.takeIf { id -> id.isNotBlank() } }.distinct()
+
+                val albumIds = albumTracks.mapTo(HashSet()) { it.id }
+                val similarPool = ArrayList<WaveCandidate>()
+                for (sid in pickedSeeds) {
+                    spotifyCatalog.getRecommendedTracks(sid).getOrNull()?.let { recs ->
+                        recs.forEachIndexed { idx, t ->
+                            similarPool.add(WaveCandidate(t, WaveCandidateSource.SEEDED, idx, recs.size))
+                        }
+                    }
+                    spotifyCatalog.getTrackRadio(sid, limit = 25).getOrNull()?.let { radio ->
+                        radio.forEachIndexed { idx, t ->
+                            similarPool.add(WaveCandidate(t, WaveCandidateSource.SEEDED, idx, radio.size))
+                        }
+                    }
+                }
+                if (similarPool.size < 8) {
+                    val q = "$albumName $artistName".trim()
+                    if (q.isNotBlank()) {
+                        val items = spotifyCatalog.search(q, limit = 15)
+                            .getOrNull()?.tracks?.items.orEmpty()
+                            .filter { it.id.isNotBlank() }
+                        items.forEachIndexed { idx, it ->
+                            similarPool.add(WaveCandidate(it.toDesktopTrack(), WaveCandidateSource.EXPLORE, idx, items.size))
+                        }
+                    }
+                }
+                val seedArtists = if (artistName.isNotBlank()) {
+                    setOf(RecommendationEngine.normalizeArtistKey(artistName))
+                } else {
+                    albumTracks.map { RecommendationEngine.normalizeArtistKey(it.displayArtist) }.toSet()
+                }
+                val audioProfiles = libraryRepository.getAllAudioProfiles()
+                val outside = RecommendationEngine.rankSeededWave(
+                    candidates = similarPool,
+                    seedArtistKeys = seedArtists,
+                    profile = profile,
+                    excludeIds = albumIds,
+                    likedIds = _likedTrackIds.value,
+                    limit = 30,
+                    seedTrackId = albumTracks.firstOrNull()?.id,
+                    audioProfiles = audioProfiles,
+                )
+                val wave = if (outside.size >= 10) {
+                    outside
+                } else {
+                    val combined = similarPool + albumTracks.mapIndexed { idx, t ->
+                        WaveCandidate(t, WaveCandidateSource.SEEDED, idx, albumTracks.size)
+                    }
+                    RecommendationEngine.rankSeededWave(
+                        candidates = combined,
+                        seedArtistKeys = seedArtists,
+                        profile = profile,
+                        likedIds = _likedTrackIds.value,
+                        limit = 30,
+                        seedTrackId = albumTracks.firstOrNull()?.id,
+                        audioProfiles = audioProfiles,
+                    )
+                }
+                if (wave.isEmpty()) {
+                    showToast("Не удалось подобрать похожие треки для «$label»")
+                    return@runCatching
+                }
+                playFromList(wave, 0, contextTitle = "Моя волна: $label")
+            }.onFailure {
+                showToast("Не удалось запустить «Мою волну»: ${it.message}")
+            }
+        }
+    }
+
+    /** Launches a similar-music wave seeded from a local or Spotify playlist. */
+    fun startWaveForPlaylist(name: String, tracks: List<Track>) {
+        if (tracks.isEmpty()) {
+            showToast("В плейлисте нет треков для подбора похожих")
+            return
+        }
+        isPersonalWaveActive = false
+        val label = name.ifBlank { "плейлисту" }
+        showToast("Подбор похожих для «$label»…")
+        scope.launch {
+            runCatching {
+                val profile = getTasteProfile()
+                val pickedSeeds = if (tracks.size <= 3) {
+                    tracks
+                } else {
+                    listOf(tracks.first(), tracks[tracks.size / 2], tracks.last())
+                }.mapNotNull { it.spotifyTrackId?.takeIf { id -> id.isNotBlank() } }.distinct()
+
+                val pool = ArrayList<Track>()
+                for (sid in pickedSeeds) {
+                    spotifyCatalog.getRecommendedTracks(sid).getOrNull()?.let(pool::addAll)
+                    spotifyCatalog.getTrackRadio(sid, limit = 25).getOrNull()?.let(pool::addAll)
+                }
+                if (pool.size < 10) {
+                    val topArtist = tracks.groupingBy { it.displayArtist }.eachCount().maxByOrNull { it.value }?.key
+                    if (!topArtist.isNullOrBlank()) {
+                        spotifyCatalog.search(topArtist, limit = 20)
+                            .getOrNull()?.tracks?.items.orEmpty()
+                            .filter { it.id.isNotBlank() }
+                            .mapTo(pool) { it.toDesktopTrack() }
+                    }
+                }
+                val audioProfiles = libraryRepository.getAllAudioProfiles()
+                val recs = RecommendationEngine.recommendForPlaylist(
+                    playlistTracks = tracks,
+                    candidates = pool,
+                    profile = profile,
+                    limit = 30,
+                    audioProfiles = audioProfiles,
+                )
+                if (recs.isEmpty()) {
+                    showToast("Похожие треки не найдены для «$label»")
+                    return@runCatching
+                }
+                playFromList(recs, 0, contextTitle = "Моя волна: $label")
+            }.onFailure {
+                showToast("Не удалось подобрать похожие: ${it.message}")
+            }
+        }
+    }
+
+    /** Launches deterministic daily «Плейлист дня» based on taste profile and local/Spotify catalog. */
+    fun playPlaylistOfTheDay() {
+        isPersonalWaveActive = false
+        showToast("Собираем «Плейлист дня»…")
+        scope.launch {
+            runCatching {
+                val profile = getTasteProfile()
+                val pool = ArrayList<Track>()
+                val localAndLiked = (spotifyLikedTracks.value + libraryRepository.tracks.value).distinctBy { it.id }
+                pool.addAll(localAndLiked)
+
+                val anchorSeeds = profile.anchors
+                    .mapNotNull { it.spotifyTrackId?.takeIf { id -> id.isNotBlank() } }
+                    .distinct()
+                    .take(3)
+                    .ifEmpty {
+                        localAndLiked.mapNotNull { it.spotifyTrackId?.takeIf { id -> id.isNotBlank() } }
+                            .distinct()
+                            .take(3)
+                    }
+
+                for (sid in anchorSeeds) {
+                    spotifyCatalog.getRecommendedTracks(sid).getOrNull()?.let(pool::addAll)
+                }
+                if (pool.size < 20) {
+                    spotifyCatalog.search("top hits pop indie electronic", limit = 25)
+                        .getOrNull()?.tracks?.items.orEmpty()
+                        .filter { it.id.isNotBlank() }
+                        .mapTo(pool) { it.toDesktopTrack() }
+                }
+
+                val epochDay = LocalDate.now().toEpochDay()
+                val audioProfiles = libraryRepository.getAllAudioProfiles()
+                val daily = RecommendationEngine.buildPlaylistOfTheDay(
+                    pool = pool,
+                    profile = profile,
+                    epochDay = epochDay,
+                    limit = 30,
+                    likedIds = _likedTrackIds.value,
+                    audioProfiles = audioProfiles,
+                )
+                if (daily.isEmpty()) {
+                    showToast("Недостаточно треков для «Плейлиста дня»")
+                    return@runCatching
+                }
+                playFromList(daily, 0, contextTitle = "Плейлист дня")
+            }.onFailure {
+                showToast("Не удалось собрать «Плейлист дня»: ${it.message}")
+            }
+        }
+    }
+
+    /** Launches personal «Моя волна» seeded from taste anchors and liked/library tracks with mood and character tuning. */
+    fun startPersonalWave(
+        mood: WaveMood = _activeWaveMood.value,
+        character: WaveCharacter = _activeWaveCharacter.value,
+    ) {
+        _activeWaveMood.value = mood
+        _activeWaveCharacter.value = character
+        val labelParts = buildList {
+            add("Моя волна")
+            if (mood != WaveMood.ANY) add(mood.label)
+            if (character != WaveCharacter.DEFAULT) add(character.label)
+        }
+        val contextLabel = labelParts.joinToString(" · ")
+        showToast("Запуск «$contextLabel»…")
+        waveLaunchJob?.cancel()
+        _waveLoading.value = true
+        waveLaunchJob = scope.launch {
+            try {
+                runCatching {
+                    val profile = getTasteProfile()
+                    val pool = fetchPersonalWaveCandidates(profile, mood, character)
+                    val likedIds = _likedTrackIds.value
+                    val excludeIds = if (character == WaveCharacter.DISCOVERY) {
+                        (spotifyLikedTracks.value + libraryRepository.tracks.value.filter { it.liked }).map { it.id }.toSet()
+                    } else {
+                        emptySet()
+                    }
+                    val freshSession = WaveSessionState()
+                    val audioProfiles = libraryRepository.getAllAudioProfiles()
+                    val lastId = audioEngine.snapshot.value.currentTrack?.id
+                    var (wave, nextSession) = RecommendationEngine.pickWaveBatch(
+                        candidates = pool,
+                        profile = profile,
+                        initialSession = freshSession,
+                        limit = 24,
+                        excludeIds = excludeIds,
+                        likedIds = likedIds,
+                        character = character.toMode(),
+                        moodName = mood.audioKey,
+                        audioProfiles = audioProfiles,
+                        lastTrackId = lastId,
+                    )
+                    if (wave.isEmpty() && excludeIds.isNotEmpty()) {
+                        val fallback = RecommendationEngine.pickWaveBatch(
+                            candidates = pool,
+                            profile = profile,
+                            initialSession = freshSession,
+                            limit = 24,
+                            excludeIds = emptySet(),
+                            likedIds = likedIds,
+                            character = character.toMode(),
+                            moodName = mood.audioKey,
+                            audioProfiles = audioProfiles,
+                            lastTrackId = lastId,
+                        )
+                        wave = fallback.first
+                        nextSession = fallback.second
+                    }
+                    if (wave.isEmpty()) {
+                        showToast("Не удалось собрать «Мою волну»")
+                        return@runCatching
+                    }
+                    synchronized(waveSessionLock) {
+                        activeWaveSession = nextSession
+                    }
+                    playFromList(wave, 0, contextTitle = contextLabel, personalWave = true)
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    showToast("Не удалось запустить «Мою волну»: ${it.message}")
+                }
+            } finally {
+                _waveLoading.value = false
+            }
+        }
+    }
+
+    private suspend fun fetchPersonalWaveCandidates(
+        profile: TasteProfile,
+        mood: WaveMood,
+        character: WaveCharacter,
+    ): List<WaveCandidate> {
+        val likedAndLocal = (spotifyLikedTracks.value + libraryRepository.tracks.value).distinctBy { it.id }
+        val pool = ArrayList<WaveCandidate>()
+
+        val anchorSeeds = profile.anchors
+            .mapNotNull { it.spotifyTrackId?.takeIf { id -> id.isNotBlank() } }
+            .distinct()
+            .shuffled()
+            .take(3)
+        val fallbackSeeds = likedAndLocal
+            .mapNotNull { it.spotifyTrackId?.takeIf { id -> id.isNotBlank() } }
+            .distinct()
+            .shuffled()
+            .take(3)
+        val seedPool = (anchorSeeds + fallbackSeeds).distinct().take(3)
+
+        if (character == WaveCharacter.FAVORITE) {
+            likedAndLocal.forEachIndexed { idx, t ->
+                pool.add(WaveCandidate(t, WaveCandidateSource.FAVORITE, idx, likedAndLocal.size))
+            }
+        } else {
+            likedAndLocal.shuffled().take(20).forEachIndexed { idx, t ->
+                pool.add(WaveCandidate(t, WaveCandidateSource.LIBRARY, idx, 20))
+            }
+        }
+
+        for (sid in seedPool) {
+            spotifyCatalog.getRecommendedTracks(sid).getOrNull()?.let { recs ->
+                recs.forEachIndexed { idx, t ->
+                    pool.add(WaveCandidate(t, WaveCandidateSource.MOOD, idx, recs.size, moodMatched = mood == WaveMood.ANY))
+                }
+            }
+            spotifyCatalog.getTrackRadio(sid, limit = 20).getOrNull()?.let { radio ->
+                radio.forEachIndexed { idx, t ->
+                    pool.add(WaveCandidate(t, WaveCandidateSource.EXPLORE, idx, radio.size))
+                }
+            }
+        }
+
+        if (mood != WaveMood.ANY) {
+            val moodHits = spotifyCatalog.search(mood.searchHint, limit = 20)
+                .getOrNull()?.tracks?.items.orEmpty()
+                .filter { it.id.isNotBlank() }
+            moodHits.forEachIndexed { idx, it ->
+                pool.add(WaveCandidate(it.toDesktopTrack(), WaveCandidateSource.MOOD, idx, moodHits.size, moodMatched = true))
+            }
+        }
+        if (character == WaveCharacter.POPULAR) {
+            val popularHits = spotifyCatalog.search("top hits 2025 2026", limit = 20)
+                .getOrNull()?.tracks?.items.orEmpty()
+                .filter { it.id.isNotBlank() }
+            popularHits.forEachIndexed { idx, it ->
+                pool.add(WaveCandidate(it.toDesktopTrack(), WaveCandidateSource.EXPLORE, idx, popularHits.size))
+            }
+        }
+        if (pool.size < 12) {
+            val fallback = spotifyCatalog.search(
+                mood.searchHint.ifBlank { "indie electronic pop" },
+                limit = 20,
+            )
+                .getOrNull()?.tracks?.items.orEmpty()
+                .filter { it.id.isNotBlank() }
+            fallback.forEachIndexed { idx, it ->
+                pool.add(WaveCandidate(it.toDesktopTrack(), WaveCandidateSource.EXPLORE, idx, fallback.size))
+            }
+        }
+        return pool
+    }
+
+    private fun maybeReplenishWaveQueue() {
+        if (!isPersonalWaveActive || !_currentContextTitle.value.startsWith("Моя волна")) return
+        val q = queueController.state.value
+        val remaining = (q.items.lastIndex - q.currentIndex).coerceAtLeast(0)
+        if (remaining > 3) return
+        if (waveReplenishJob?.isActive == true) return
+        waveReplenishJob = scope.launch {
+            runCatching {
+                val profile = getTasteProfile()
+                val mood = _activeWaveMood.value
+                val character = _activeWaveCharacter.value
+                val pool = fetchPersonalWaveCandidates(profile, mood, character)
+                val sessionSnap = synchronized(waveSessionLock) { activeWaveSession }
+                val existingIds = queueController.state.value.items.mapTo(HashSet()) { it.track.id }
+                val audioProfiles = libraryRepository.getAllAudioProfiles()
+                val tailTrackId = queueController.state.value.items.lastOrNull()?.track?.id
+                val (batch, updatedSession) = RecommendationEngine.pickWaveBatch(
+                    candidates = pool,
+                    profile = profile,
+                    initialSession = sessionSnap,
+                    limit = 16,
+                    excludeIds = existingIds,
+                    likedIds = _likedTrackIds.value,
+                    character = character.toMode(),
+                    moodName = mood.audioKey,
+                    audioProfiles = audioProfiles,
+                    lastTrackId = tailTrackId,
+                )
+                if (batch.isNotEmpty()) {
+                    synchronized(waveSessionLock) {
+                        activeWaveSession = updatedSession
+                    }
+                    queueController.appendToContextQueue(batch)
+                    persistPlaybackSessionAsync()
+                }
+            }
+        }
+    }
+
+    private fun invalidateTasteCache() {
+        synchronized(tasteCacheLock) {
+            cachedTasteProfile = null
+            cachedTasteProfileAtMs = 0L
+        }
+    }
+
+    private suspend fun getTasteProfile(forceRefresh: Boolean = false): TasteProfile {
+        val now = System.currentTimeMillis()
+        synchronized(tasteCacheLock) {
+            val cached = cachedTasteProfile
+            if (!forceRefresh && cached != null && now - cachedTasteProfileAtMs < 180_000L) {
+                return cached
+            }
+        }
+        val events = libraryRepository.getWaveFeedbackEvents(now - TASTE_WINDOW_MS)
+        val disliked = libraryRepository.getDislikedTracks()
+        val localTracks = libraryRepository.tracks.value
+        val liked = (spotifyLikedTracks.value + localTracks.filter { it.liked }).distinctBy { it.id }
+        val localById = localTracks.associateBy { it.id }
+        val curated = ArrayList<CuratedPlaylistTrack>()
+        for (pl in libraryRepository.playlists.value) {
+            val size = pl.trackIds.size
+            for (tid in pl.trackIds) {
+                val t = localById[tid] ?: continue
+                curated.add(CuratedPlaylistTrack(t, size))
+            }
+        }
+        val built = RecommendationEngine.buildTasteProfile(
+            feedbackEvents = events,
+            likedTracks = liked,
+            playlistTracks = curated,
+            dislikedTracks = disliked,
+            nowMs = now,
+        )
+        synchronized(tasteCacheLock) {
+            cachedTasteProfile = built
+            cachedTasteProfileAtMs = now
+        }
+        return built
+    }
+
+    private fun beginTrackingTrack(track: Track) {
+        val ctx = if (_currentContextTitle.value.startsWith("Моя волна")) "wave" else "other"
+        synchronized(feedbackLock) {
+            trackedTrack = track
+            trackedSourceContext = ctx
+            trackedMaxPositionMs = 0L
+            trackedDurationMs = track.durationMs
+            trackedRecorded = false
+        }
+    }
+
+    private fun flushTrackedFeedback(completedOverride: Boolean? = null) {
+        val snapshot = synchronized(feedbackLock) {
+            val track = trackedTrack ?: return
+            if (trackedRecorded) return
+            trackedRecorded = true
+            val snap = audioEngine.snapshot.value
+            val dur = maxOf(trackedDurationMs, snap.durationMs, track.durationMs)
+            val pos = maxOf(trackedMaxPositionMs, if (snap.currentTrack?.id == track.id) snap.positionMs else 0L)
+            val completed = completedOverride ?: (dur > 0L && pos >= (dur * 0.90).toLong())
+            Quadruple(track, trackedSourceContext, pos to dur, completed)
+        }
+        val (track, ctx, posDur, completed) = snapshot
+        val (playedMs, durationMs) = posDur
+        if (!completed && playedMs < 1_000L && ctx != "wave") return
+        val frac = if (completed) 1.0 else if (durationMs > 0L) (playedMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0) else 0.0
+        val event = WaveFeedbackEvent(
+            trackId = track.id,
+            title = track.title,
+            artist = track.displayArtist,
+            album = track.album,
+            year = RecommendationEngine.extractYear(track),
+            spotifyTrackId = track.spotifyTrackId,
+            spotifyArtistId = track.spotifyArtistId,
+            sourceContext = ctx,
+            playedMs = playedMs,
+            durationMs = durationMs,
+            completed = completed,
+            createdAtMs = System.currentTimeMillis(),
+        )
+        if (ctx == "wave") {
+            synchronized(waveSessionLock) {
+                activeWaveSession = activeWaveSession.recordFeedback(track.displayArtist, frac)
+            }
+        }
+        if (completed || (ctx == "wave" && frac < 0.30)) {
+            invalidateTasteCache()
+        }
+        scope.launch {
+            runCatching { libraryRepository.recordWaveFeedback(event) }
+        }
+    }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun shareTrack(track: Track) {
         val link = ShareLinkBuilder.forTrack(track)
@@ -1158,7 +1994,9 @@ class AppContainer(
     }
 
     fun jumpToQueueIndex(index: Int) {
+        flushTrackedFeedback()
         pendingResumePositionMs = 0L
+        consecutiveStreamFailures = 0
         val target = queueController.jumpTo(index) ?: return
         persistPlaybackSessionAsync()
         launchStartTrack(target)
@@ -1209,21 +2047,26 @@ class AppContainer(
     }
 
     fun skipNext() {
+        flushTrackedFeedback()
         pendingResumePositionMs = 0L
         scope.launch {
             val next = queueController.advanceNext(manualSkip = true) ?: return@launch
             persistPlaybackSessionAsync()
             startTrack(next)
+            maybeReplenishWaveQueue()
         }
     }
 
     fun skipPrevious() {
         pendingResumePositionMs = 0L
+        consecutiveStreamFailures = 0
         val pos = audioEngine.snapshot.value.positionMs
         if (pos > 3_500L) {
             audioEngine.seekToMs(0L)
+            musicVideoPlayer.onSeek(0L)
             return
         }
+        flushTrackedFeedback()
         scope.launch {
             val prev = queueController.stepPrevious() ?: return@launch
             persistPlaybackSessionAsync()
@@ -1231,13 +2074,18 @@ class AppContainer(
         }
     }
 
-    fun seekToMs(ms: Long) = audioEngine.seekToMs(ms)
+    fun seekToMs(ms: Long) {
+        audioEngine.seekToMs(ms)
+        musicVideoPlayer.onSeek(ms)
+    }
 
     fun seekRelativeMs(deltaMs: Long) {
         val snap = audioEngine.snapshot.value
         if (snap.currentTrack == null) return
         val maxDur = snap.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
-        audioEngine.seekToMs((snap.positionMs + deltaMs).coerceIn(0L, maxDur))
+        val target = (snap.positionMs + deltaMs).coerceIn(0L, maxDur)
+        audioEngine.seekToMs(target)
+        musicVideoPlayer.onSeek(target)
     }
 
     fun updateAudioConfig(transform: (AudioPipelineConfig) -> AudioPipelineConfig) {
@@ -1259,10 +2107,14 @@ class AppContainer(
         scope.launch {
             if (track.sourceType == TrackSourceType.LOCAL) {
                 libraryRepository.setLiked(track.id, nextLiked)
+                if (nextLiked) libraryRepository.setDisliked(track, false)
+                invalidateTasteCache()
                 showToast(if (nextLiked) "Добавлено в любимые треки" else "Удалено из любимых треков")
             } else if (!track.spotifyTrackId.isNullOrBlank() && spotifySession.isSignedIn) {
                 spotifyCatalog.setTrackLiked(track.spotifyTrackId!!, nextLiked)
                     .onSuccess {
+                        if (nextLiked) libraryRepository.setDisliked(track, false)
+                        invalidateTasteCache()
                         showToast(if (nextLiked) "Добавлено в любимые треки" else "Удалено из любимых треков")
                         refreshLikedSongsFirstPage()
                     }
@@ -1353,10 +2205,25 @@ class AppContainer(
         val (deck, errMsg) = buildDeck(track)
         if (deck == null) {
             val reason = errMsg ?: "Не удалось найти аудиопоток для «${track.title}»"
+            val canAutoSkip = !settingsRepository.settings.value.offlineMode &&
+                consecutiveStreamFailures < 3 &&
+                queueController.peekNext(manualSkip = true) != null
+            if (canAutoSkip) {
+                consecutiveStreamFailures++
+                showToast("Нет источника для «${track.title}» — пропускаем")
+                val next = queueController.advanceNext(manualSkip = true)
+                if (next != null) {
+                    persistPlaybackSessionAsync()
+                    maybeReplenishWaveQueue()
+                    startTrack(next, seekOnStartMs = 0L)
+                    return
+                }
+            }
             audioEngine.setError(track, reason)
             showToast(reason)
             return
         }
+        consecutiveStreamFailures = 0
         if (seekOnStartMs > 1_000L) {
             deck.source.seekToMs(seekOnStartMs)
         }
@@ -1440,6 +2307,90 @@ class AppContainer(
         showToast("Модель AI-караоке удалена")
     }
 
+    fun downloadAudioProfileModels() {
+        scope.launch {
+            audioProfileModels.downloadAll()
+                .onSuccess {
+                    showToast("Модели нейроанализа (Discogs-EffNet ONNX) загружены")
+                }
+                .onFailure { err ->
+                    showToast("Ошибка загрузки моделей: ${err.message}")
+                }
+        }
+    }
+
+    fun deleteAudioProfileModels() {
+        cancelAudioProfileScan()
+        audioProfileAnalyzer.close()
+        audioProfileModels.deleteModels()
+        showToast("Модели нейроанализа удалены")
+    }
+
+    fun scanLibraryAudioProfiles() {
+        if (!audioProfileModels.isReady()) {
+            showToast("Сначала скачайте модели нейроанализа")
+            return
+        }
+        if (audioProfileScanJob?.isActive == true) return
+        audioProfileScanJob = scope.launch(Dispatchers.IO) {
+            val candidates = libraryRepository.tracks.value.mapNotNull { t ->
+                val f = resolveLocalFileForAnalysis(t) ?: return@mapNotNull null
+                if (libraryRepository.hasAudioProfile(t.id)) null else (t to f)
+            }
+            if (candidates.isEmpty()) {
+                _audioProfileWorkerState.value = AudioProfileWorkerState()
+                showToast("Все доступные треки уже проанализированы")
+                return@launch
+            }
+            var done = 0
+            _audioProfileWorkerState.value = AudioProfileWorkerState(running = true, done = 0, total = candidates.size)
+            try {
+                for ((track, file) in candidates) {
+                    if (!isActive) break
+                    _audioProfileWorkerState.value = AudioProfileWorkerState(
+                        running = true,
+                        done = done,
+                        total = candidates.size,
+                        currentTrackTitle = track.title,
+                    )
+                    audioProfileAnalyzer.analyzeFile(track.id, file)
+                        .onSuccess { libraryRepository.saveAudioProfile(it) }
+                    done++
+                }
+                showToast("Нейроанализ завершён: $done / ${candidates.size}")
+            } finally {
+                _audioProfileWorkerState.value = AudioProfileWorkerState()
+            }
+        }
+    }
+
+    fun cancelAudioProfileScan() {
+        audioProfileScanJob?.cancel()
+        audioProfileScanJob = null
+        _audioProfileWorkerState.value = AudioProfileWorkerState()
+    }
+
+    private fun enqueueAudioProfileIfReady(track: Track, file: File) {
+        if (!audioProfileModels.isReady()) return
+        if (!file.isFile || file.length() <= 0L) return
+        if (!audioProfileInFlight.add(track.id)) return
+        if (!audioProfileQueue.trySend(track to file).isSuccess) {
+            audioProfileInFlight.remove(track.id)
+        }
+    }
+
+    private fun resolveLocalFileForAnalysis(track: Track): File? {
+        downloadManager.getOfflineFile(track.id)?.let { return it }
+        smartCache.getCachedFile(track.id)?.let { return it }
+        if (track.sourceType == TrackSourceType.LOCAL && track.sourceUri.isNotBlank()) {
+            return runCatching {
+                if (track.sourceUri.startsWith("file:", ignoreCase = true)) File(URI(track.sourceUri))
+                else File(track.sourceUri)
+            }.getOrNull()?.takeIf { it.isFile }
+        }
+        return null
+    }
+
     fun listAudioOutputDevices(): List<String> =
         JavaSoundAudioSink.listOutputDevices(settingsRepository.settings.value.audio.outputSampleRateHz)
 
@@ -1454,6 +2405,7 @@ class AppContainer(
                 decoderFactory.open(offlineFile.toURI().toString(), fallbackDurationMs = track.durationMs)
             }.getOrNull()
             if (src != null) {
+                enqueueAudioProfileIfReady(track, offlineFile)
                 val opener = { decoderFactory.open(offlineFile.toURI().toString(), fallbackDurationMs = track.durationMs) }
                 return DualDeckAudioEngine.Deck(track, src, "Офлайн · Загружено", trackLufs, albumLufs, openKaraokeSource = opener) to null
             }
@@ -1465,6 +2417,7 @@ class AppContainer(
                 decoderFactory.open(cachedFile.toURI().toString(), fallbackDurationMs = track.durationMs)
             }.getOrNull()
             if (src != null) {
+                enqueueAudioProfileIfReady(track, cachedFile)
                 val opener = { decoderFactory.open(cachedFile.toURI().toString(), fallbackDurationMs = track.durationMs) }
                 return DualDeckAudioEngine.Deck(track, src, "Умный кэш", trackLufs, albumLufs, openKaraokeSource = opener) to null
             }
@@ -1476,6 +2429,7 @@ class AppContainer(
                 decoderFactory.open(track.sourceUri, fallbackDurationMs = track.durationMs)
             }
             result.getOrNull()?.let { src ->
+                resolveLocalFileForAnalysis(track)?.let { enqueueAudioProfileIfReady(track, it) }
                 val opener = { decoderFactory.open(track.sourceUri, fallbackDurationMs = track.durationMs) }
                 return DualDeckAudioEngine.Deck(track, src, "Локальный · ${track.codec.ifBlank { "Аудио" }}", trackLufs, albumLufs, openKaraokeSource = opener) to null
             }
@@ -1505,33 +2459,46 @@ class AppContainer(
             return null to "Ошибка открытия потока: ${result.exceptionOrNull()?.message}"
         }
 
-        // 3. Orpheon JS extension -> built-in YouTube Music resolver
-        val resolved = resolveStreamChain(track, quality)
+        // 3. Orpheon JS extension -> built-in YouTube Music resolver (with 1x cache-invalidate retry on open failure)
+        var resolved = resolveStreamChain(track, quality)
         if (resolved != null) {
-            // Cache ALL stream sources (built-in YouTube AND Orpheon extensions) in the background
-            if (settingsRepository.settings.value.prefetchNextTrack) {
-                scope.launch(Dispatchers.IO) { smartCache.prefetch(track, resolved.uri, resolved.headers) }
-            }
-            val src = runCatching {
+            var openedResult = runCatching {
                 decoderFactory.open(resolved.uri, resolved.headers, fallbackDurationMs = track.durationMs)
             }
-            src.getOrNull()?.let { opened ->
+            if (openedResult.isFailure && resolved.providerId == "builtin.youtube") {
+                youtubeResolver.invalidateStream(track.id)
+                val retried = resolveStreamChain(track, quality)
+                if (retried != null) {
+                    resolved = retried
+                    openedResult = runCatching {
+                        decoderFactory.open(retried.uri, retried.headers, fallbackDurationMs = track.durationMs)
+                    }
+                }
+            }
+            // Cache ALL stream sources (built-in YouTube AND Orpheon extensions) in the background
+            if (openedResult.isSuccess && settingsRepository.settings.value.prefetchNextTrack) {
+                val r = resolved
+                scope.launch(Dispatchers.IO) { smartCache.prefetch(track, r.uri, r.headers) }
+            }
+            openedResult.getOrNull()?.let { opened ->
                 val detail = (opened as? FfmpegPcmSource)?.recentStderr
                 if (!detail.isNullOrBlank()) System.err.println("[FFmpeg] $detail")
+                val r = resolved
                 val opener = {
                     smartCache.getCachedFile(track.id)?.let {
                         decoderFactory.open(it.toURI().toString(), fallbackDurationMs = track.durationMs)
-                    } ?: decoderFactory.open(resolved.uri, resolved.headers, fallbackDurationMs = track.durationMs)
+                    } ?: decoderFactory.open(r.uri, r.headers, fallbackDurationMs = track.durationMs)
                 }
-                return DualDeckAudioEngine.Deck(track, opened, resolved.providerLabel, trackLufs, albumLufs, openKaraokeSource = opener) to null
+                return DualDeckAudioEngine.Deck(track, opened, r.providerLabel, trackLufs, albumLufs, openKaraokeSource = opener) to null
             }
-            return null to "Ошибка декодера потока (проверьте FFmpeg): ${src.exceptionOrNull()?.message}"
+            return null to "Ошибка декодера потока (проверьте FFmpeg): ${openedResult.exceptionOrNull()?.message}"
         }
 
         return null to "Не найден источник звука для «${track.title}» — ${track.displayArtist}"
     }
 
     private fun onActiveTrackChanged(track: Track, reloadLyrics: Boolean = true) {
+        beginTrackingTrack(track)
         scope.launch {
             if (track.sourceType == TrackSourceType.LOCAL) {
                 libraryRepository.incrementPlayCount(track.id, track.durationMs)
@@ -1542,7 +2509,9 @@ class AppContainer(
         loadAlbumDetailsFor(track)
         loadArtistOverviewFor(track)
         loadHeatmapFor(track)
+        musicVideoPlayer.onTrackChanged(track)
         scheduleSpeculativeNextPrefetch()
+        maybeReplenishWaveQueue()
     }
 
     private fun loadHeatmapFor(track: Track) {
@@ -1667,11 +2636,110 @@ class AppContainer(
             val active = queueController.restoreSession(saved) ?: return
             pendingResumePositionMs = saved.positionMs.coerceAtLeast(0L)
             audioEngine.setRestoredPreview(active, pendingResumePositionMs)
+            musicVideoPlayer.onTrackChanged(active)
             loadLyricsFor(active)
             loadAlbumDetailsFor(active)
             loadArtistOverviewFor(active)
         }.onFailure {
             System.err.println("[Session] Failed to restore playback session: ${it.message}")
+        }
+    }
+
+    @Serializable
+    private data class DesktopDriveBackupSnapshot(
+        val version: Int = 1,
+        val settings: AppSettings,
+        val playlists: List<Playlist> = emptyList(),
+    )
+
+    private fun scheduleAutoBackupIfEnabled() {
+        val driveState = googleDrive.state.value
+        if (!driveState.connected || !driveState.autoSyncEnabled) return
+        autoBackupJob?.cancel()
+        autoBackupJob = scope.launch {
+            delay(20_000L)
+            if (googleDrive.state.value.connected && googleDrive.state.value.autoSyncEnabled) {
+                backupToGoogleDrive(silent = true)
+            }
+        }
+    }
+
+    fun backupToGoogleDrive(silent: Boolean = false) {
+        scope.launch {
+            val snapshot = DesktopDriveBackupSnapshot(
+                version = 1,
+                settings = settingsRepository.settings.value,
+                playlists = libraryRepository.playlists.value,
+            )
+            val payload = sessionJson.encodeToString(snapshot)
+            val hash = payload.hashCode()
+            if (silent && hash == lastAutoBackupHash) return@launch
+            val listener = spotifySession.authState.value.user?.id.orEmpty()
+            val res = googleDrive.backupSettingsAndPlaylists(payload, listenerMark = listener, silent = silent)
+            if (res.isSuccess) {
+                lastAutoBackupHash = hash
+            }
+        }
+    }
+
+    fun restoreFromGoogleDrive(fileId: String) {
+        scope.launch {
+            val text = googleDrive.downloadBackupText(fileId).getOrElse { err ->
+                showToast("Не удалось загрузить бэкап: ${err.message}")
+                return@launch
+            }
+            runCatching {
+                val snap = runCatching {
+                    sessionJson.decodeFromString<DesktopDriveBackupSnapshot>(text)
+                }.getOrElse {
+                    DesktopDriveBackupSnapshot(
+                        version = 0,
+                        settings = sessionJson.decodeFromString<AppSettings>(text),
+                    )
+                }
+                settingsRepository.update { snap.settings }
+                val existingNames = libraryRepository.playlists.value.map { it.name.lowercase() }.toSet()
+                val existingTrackIds = libraryRepository.tracks.value.map { it.id }.toSet()
+                var restoredPlaylists = 0
+                for (pl in snap.playlists) {
+                    if (pl.name.lowercase() in existingNames) continue
+                    val created = libraryRepository.createPlaylist(pl.name, pl.description)
+                    pl.trackIds.filter { it in existingTrackIds }.forEach { tid ->
+                        libraryRepository.addTrackToPlaylist(created.id, tid)
+                    }
+                    restoredPlaylists++
+                }
+                val suffix = if (restoredPlaylists > 0) " и $restoredPlaylists плейл." else ""
+                showToast("Настройки$suffix восстановлены из Google Диска")
+            }.onFailure { err ->
+                showToast("Файл бэкапа несовместим: ${err.message}")
+            }
+        }
+    }
+
+    fun uploadTrackToGoogleDrive(track: Track) {
+        scope.launch {
+            val localFile = listOfNotNull(
+                File(track.sourceUri).takeIf { it.isFile && it.length() > 0L },
+                downloadManager.getOfflineFile(track.id),
+                smartCache.getCachedFile(track.id),
+            ).firstOrNull()
+            if (localFile == null) {
+                showToast("Нет локального файла или кэша для «${track.title}». Сначала прослушайте или скачайте трек.")
+                return@launch
+            }
+            googleDrive.uploadSong(track, localFile)
+        }
+    }
+
+    fun playDriveCloudSong(song: DriveCloudSong) {
+        scope.launch {
+            showToast("Загрузка «${song.title}» из Google Диска…")
+            val file = googleDrive.downloadCloudSong(song, driveCacheDir).getOrElse { err ->
+                showToast("Ошибка загрузки трека из облака: ${err.message}")
+                return@launch
+            }
+            playFromList(listOf(song.toTrack(file)), 0)
         }
     }
 
@@ -1691,12 +2759,16 @@ class AppContainer(
     }
 
     override fun close() {
+        cancelAudioProfileScan()
+        audioProfileQueue.close()
         sleepTimer.cancel(silent = true)
         runCatching { lanServer.stop() }
         persistPlaybackSessionSync()
         runCatching { scrobbler.close() }
         runCatching { platform.clearNowPlayingToast() }
         runCatching { platform.close() }
+        runCatching { musicVideoPlayer.close() }
+        runCatching { audioProfileAnalyzer.close() }
         runCatching { audioEngine.close() }
         runCatching { extensionHost.close() }
         runCatching { libraryRepository.close() }
@@ -1710,4 +2782,40 @@ class AppContainer(
             return File(appData, "SpotishitDesktop").apply { mkdirs() }
         }
     }
+}
+
+/**
+ * Deduplicates candidate tracks by ID and `(title, artist)`, excludes [excludeIds],
+ * and spreads artists round-robin so consecutive tracks do not cluster one artist.
+ */
+internal fun buildWaveQueue(
+    candidates: List<Track>,
+    excludeIds: Set<String> = emptySet(),
+    limit: Int = 30,
+): List<Track> {
+    if (limit <= 0 || candidates.isEmpty()) return emptyList()
+    val seenIds = HashSet<String>(excludeIds)
+    val seenKeys = HashSet<String>()
+    val byArtist = LinkedHashMap<String, ArrayDeque<Track>>()
+    for (t in candidates.shuffled()) {
+        if (t.id in seenIds) continue
+        val key = "${t.title.trim().lowercase()}|${t.displayArtist.trim().lowercase()}"
+        if (!seenKeys.add(key)) continue
+        seenIds.add(t.id)
+        val artistKey = t.displayArtist.trim().lowercase().ifBlank { t.id }
+        byArtist.getOrPut(artistKey) { ArrayDeque() }.addLast(t)
+    }
+    val out = ArrayList<Track>(minOf(limit, seenKeys.size))
+    val queues = byArtist.values.toList()
+    var added = true
+    while (added && out.size < limit) {
+        added = false
+        for (q in queues) {
+            val next = q.removeFirstOrNull() ?: continue
+            out.add(next)
+            added = true
+            if (out.size >= limit) break
+        }
+    }
+    return out
 }

@@ -31,7 +31,7 @@ import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-const val CURRENT_APP_VERSION = "1.2.0"
+const val CURRENT_APP_VERSION = "1.3.0"
 const val GITHUB_RELEASES_API = "https://api.github.com/repos/AndrewKotin/spotishit/releases?per_page=10"
 const val GITHUB_REPO_URL = "https://github.com/AndrewKotin/spotishit"
 

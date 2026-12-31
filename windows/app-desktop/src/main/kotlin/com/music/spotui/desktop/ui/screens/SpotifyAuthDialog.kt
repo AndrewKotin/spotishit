@@ -86,6 +86,7 @@ fun SpotifyAuthDialog(
     var cookieInput by remember { mutableStateOf("") }
     var detectedClipboardCookie by remember { mutableStateOf<String?>(null) }
     val browserLoginAvailable = remember { SpotifyBrowserLoginHelper.isSupportedBrowserAvailable() }
+    var showManualCookie by remember { mutableStateOf(!browserLoginAvailable) }
     var browserLoginJob by remember { mutableStateOf<Job?>(null) }
     var browserLoginStatus by remember { mutableStateOf<String?>(null) }
     var browserLoginError by remember { mutableStateOf<String?>(null) }
@@ -309,107 +310,103 @@ fun SpotifyAuthDialog(
                         }
                     }
 
-                    if (detectedClipboardCookie != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(palette.accent.copy(alpha = 0.14f))
-                                .padding(12.dp),
-                        ) {
-                            Icon(Icons.Default.ContentPaste, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Найден sp_dc в буфере обмена!", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.accent)
-                                Text("Можно подключиться сразу в 1 клик.", fontSize = 11.sp, color = palette.textPrimary)
-                            }
-                            SpotifyPrimaryPillButton(
-                                text = "Подключить",
-                                enabled = !authState.isConnecting,
-                                onClick = {
-                                    val raw = detectedClipboardCookie ?: return@SpotifyPrimaryPillButton
-                                    container.scope.launch {
-                                        val res = container.signInSpotify(raw)
-                                        if (res.isSuccess) {
-                                            detectedClipboardCookie = null
-                                            cookieInput = ""
-                                            onDismiss()
+                    TextButton(onClick = { showManualCookie = !showManualCookie }) {
+                        Text(
+                            text = if (showManualCookie) "Скрыть ручной вход по cookie" else "Ручной вход по cookie (если нет браузера)",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+
+                    if (showManualCookie) {
+                        if (detectedClipboardCookie != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.accent.copy(alpha = 0.14f))
+                                    .padding(12.dp),
+                            ) {
+                                Icon(Icons.Default.ContentPaste, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Найден sp_dc в буфере обмена!", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+                                    Text("Можно подключиться сразу в 1 клик.", fontSize = 11.sp, color = palette.textPrimary)
+                                }
+                                SpotifyPrimaryPillButton(
+                                    text = "Подключить",
+                                    enabled = !authState.isConnecting,
+                                    onClick = {
+                                        val raw = detectedClipboardCookie ?: return@SpotifyPrimaryPillButton
+                                        container.scope.launch {
+                                            val res = container.signInSpotify(raw)
+                                            if (res.isSuccess) {
+                                                detectedClipboardCookie = null
+                                                cookieInput = ""
+                                                onDismiss()
+                                            }
                                         }
+                                    },
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SpotifyOutlinedPillButton(
+                                text = "Открыть Spotify",
+                                icon = Icons.Default.OpenInBrowser,
+                                onClick = {
+                                    runCatching {
+                                        Desktop.getDesktop().browse(URI("https://open.spotify.com/"))
+                                    }.onFailure {
+                                        container.showToast("Откройте https://open.spotify.com/ в браузере")
+                                    }
+                                },
+                            )
+                            SpotifyOutlinedPillButton(
+                                text = "Проверить буфер",
+                                icon = Icons.Default.ContentPaste,
+                                onClick = {
+                                    scanClipboard()
+                                    if (detectedClipboardCookie == null) {
+                                        container.showToast("В буфере пока нет sp_dc / cURL")
                                     }
                                 },
                             )
                         }
-                    }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SpotifyOutlinedPillButton(
-                            text = "Открыть Spotify",
-                            icon = Icons.Default.OpenInBrowser,
+                            text = "Импорт cookies.txt / JSON",
+                            icon = Icons.Default.FolderOpen,
                             onClick = {
-                                runCatching {
-                                    Desktop.getDesktop().browse(URI("https://open.spotify.com/"))
-                                }.onFailure {
-                                    container.showToast("Откройте https://open.spotify.com/ в браузере")
+                                container.scope.launch(Dispatchers.IO) {
+                                    val file = container.platform.pickFile(
+                                        title = "Выберите cookies.txt или JSON",
+                                        filterDescription = "Файлы cookies (*.txt, *.json)",
+                                        extensions = listOf("txt", "json"),
+                                    ) ?: return@launch
+                                    val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+                                    val (dc, _) = SpotifySessionManager.parseCookieInput(text)
+                                    if (dc.isNotBlank()) {
+                                        val res = container.signInSpotify(text)
+                                        if (res.isSuccess) onDismiss()
+                                    } else {
+                                        container.showToast("В файле не найден cookie sp_dc")
+                                    }
                                 }
                             },
                         )
-                        SpotifyOutlinedPillButton(
-                            text = "Проверить буфер",
-                            icon = Icons.Default.ContentPaste,
-                            onClick = {
-                                scanClipboard()
-                                if (detectedClipboardCookie == null) {
-                                    container.showToast("В буфере пока нет sp_dc / cURL")
-                                }
-                            },
+
+                        OutlinedTextField(
+                            value = cookieInput,
+                            onValueChange = { cookieInput = it },
+                            label = { Text("Вставьте sp_dc, cURL, Cookie: или JSON") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth().trackTextInputFocus(),
                         )
                     }
-
-                    SpotifyOutlinedPillButton(
-                        text = "Импорт cookies.txt / JSON",
-                        icon = Icons.Default.FolderOpen,
-                        onClick = {
-                            container.scope.launch(Dispatchers.IO) {
-                                val file = container.platform.pickFile(
-                                    title = "Выберите cookies.txt или JSON",
-                                    filterDescription = "Файлы cookies (*.txt, *.json)",
-                                    extensions = listOf("txt", "json"),
-                                ) ?: return@launch
-                                val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
-                                val (dc, _) = SpotifySessionManager.parseCookieInput(text)
-                                if (dc.isNotBlank()) {
-                                    val res = container.signInSpotify(text)
-                                    if (res.isSuccess) onDismiss()
-                                } else {
-                                    container.showToast("В файле не найден cookie sp_dc")
-                                }
-                            }
-                        },
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.surface)
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text("Самый быстрый способ (10 секунд):", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
-                        Text("• Войдите на open.spotify.com и нажмите F12 → Network", fontSize = 11.sp, color = palette.textSecondary)
-                        Text("• Правый клик по любому запросу → Copy as cURL (или Cookies → sp_dc)", fontSize = 11.sp, color = palette.textSecondary)
-                        Text("• Нажмите «Проверить буфер» — формат cURL, JSON, cookies.txt и сам sp_dc поддерживаются автоматически", fontSize = 11.sp, color = palette.textSecondary)
-                    }
-
-                    OutlinedTextField(
-                        value = cookieInput,
-                        onValueChange = { cookieInput = it },
-                        label = { Text("Вставьте sp_dc, cURL, Cookie: или JSON") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth().trackTextInputFocus(),
-                    )
 
                     authState.lastError?.let { err ->
                         Text(err, color = palette.highlight, fontSize = 12.sp)
@@ -425,7 +422,7 @@ fun SpotifyAuthDialog(
             }
         },
         confirmButton = {
-            if (!authState.isSignedIn) {
+            if (!authState.isSignedIn && showManualCookie) {
                 SpotifyPrimaryPillButton(
                     text = "Подключить",
                     enabled = cookieInput.isNotBlank() && !authState.isConnecting,
@@ -439,7 +436,7 @@ fun SpotifyAuthDialog(
                         }
                     },
                 )
-            } else {
+            } else if (authState.isSignedIn) {
                 SpotifyPrimaryPillButton(text = "Готово", onClick = onDismiss)
             }
         },
