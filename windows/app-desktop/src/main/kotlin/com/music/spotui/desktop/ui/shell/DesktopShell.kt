@@ -41,31 +41,41 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -112,6 +122,8 @@ import com.metrolist.spotify.models.SpotifyAlbum
 import com.metrolist.spotify.models.SpotifyArtist
 import com.metrolist.spotify.models.SpotifyHomeFeedItem
 import com.metrolist.spotify.models.SpotifyPlaylist
+import com.music.spotui.desktop.audio.karaoke.KaraokeMode
+import com.music.spotui.desktop.domain.model.CoverShape
 import com.music.spotui.desktop.domain.model.PlaybackSnapshot
 import com.music.spotui.desktop.domain.model.PlaybackStatus
 import com.music.spotui.desktop.domain.model.Playlist
@@ -125,6 +137,8 @@ import com.music.spotui.desktop.streaming.SpotifyCatalogService.Companion.bestUr
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
 import com.music.spotui.desktop.ui.components.AdaptiveMeshBackdrop
 import com.music.spotui.desktop.ui.components.ArtworkThumbnail
+import com.music.spotui.desktop.ui.components.KaraokeControlBar
+import com.music.spotui.desktop.ui.components.NerdStatsOverlay
 import com.music.spotui.desktop.ui.components.SpotifyAddCircleButton
 import com.music.spotui.desktop.ui.components.SpotifyPillChip
 import com.music.spotui.desktop.ui.components.SpotifySlimSlider
@@ -132,16 +146,23 @@ import com.music.spotui.desktop.ui.components.rememberArtworkColor
 import com.music.spotui.desktop.ui.components.rememberArtworkPalette
 import com.music.spotui.desktop.ui.components.trackTextInputFocus
 import com.music.spotui.desktop.ui.lyrics.StudioLyricsView
+import com.music.spotui.desktop.ui.screens.AiPlaylistBuilderScreen
 import com.music.spotui.desktop.ui.screens.AudioStudioScreen
+import com.music.spotui.desktop.ui.screens.AudiobooksScreen
 import com.music.spotui.desktop.ui.screens.CreatePlaylistDialog
+import com.music.spotui.desktop.ui.screens.DiscoverReelsScreen
 import com.music.spotui.desktop.ui.screens.ExtensionsScreen
 import com.music.spotui.desktop.ui.screens.HomeScreen
 import com.music.spotui.desktop.ui.screens.HomeSectionGridScreen
 import com.music.spotui.desktop.ui.screens.LibraryFilter
 import com.music.spotui.desktop.ui.screens.LibraryScreen
+import com.music.spotui.desktop.ui.screens.NewReleasesScreen
 import com.music.spotui.desktop.ui.screens.PlaylistDetailScreen
+import com.music.spotui.desktop.ui.screens.PodcastsScreen
 import com.music.spotui.desktop.ui.screens.SearchScreen
 import com.music.spotui.desktop.ui.screens.SettingsScreen
+import com.music.spotui.desktop.ui.screens.SleepTimerDialog
+import com.music.spotui.desktop.ui.screens.SongMeaningDialog
 import com.music.spotui.desktop.ui.screens.SpotifyAlbumDetailScreen
 import com.music.spotui.desktop.ui.screens.SpotifyArtistDetailScreen
 import com.music.spotui.desktop.ui.screens.SpotifyAuthDialog
@@ -149,11 +170,14 @@ import com.music.spotui.desktop.ui.screens.SpotifyOutlinedPillButton
 import com.music.spotui.desktop.ui.screens.SpotifyPlaylistDetailScreen
 import com.music.spotui.desktop.ui.screens.SpotifyPrimaryPillButton
 import com.music.spotui.desktop.ui.screens.StatsScreen
+import com.music.spotui.desktop.ui.screens.WrappedScreen
 import com.music.spotui.desktop.ui.screens.formatDuration
 import java.awt.Desktop
 import java.net.URI
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 enum class KeyboardCommand {
@@ -162,6 +186,7 @@ enum class KeyboardCommand {
     ExitFullscreenLyrics,
     OpenCenterLyrics,
     OpenAudioStudio,
+    ToggleNerdStats,
 }
 
 sealed interface NavDestination {
@@ -169,6 +194,12 @@ sealed interface NavDestination {
     data object Search : NavDestination
     data object Library : NavDestination
     data object Liked : NavDestination
+    data object NewReleases : NavDestination
+    data object Podcasts : NavDestination
+    data object Audiobooks : NavDestination
+    data object Wrapped : NavDestination
+    data object DiscoverReels : NavDestination
+    data object AiPlaylistBuilder : NavDestination
     data object CenterLyrics : NavDestination
     data class SectionGridView(val title: String, val items: List<SpotifyHomeFeedItem>) : NavDestination
     data object AudioStudio : NavDestination
@@ -212,11 +243,22 @@ fun DesktopShell(
     val lyricsLoading by container.lyricsLoading.collectAsState()
     val lyricsOffsetNudgeMs by container.lyricsOffsetNudgeMs.collectAsState()
     val artistOverview by container.currentArtistOverview.collectAsState()
+    val albumDetails by container.currentAlbumDetails.collectAsState()
     val settings by container.settingsRepository.settings.collectAsState()
     val toast by container.toastMessage.collectAsState()
     val ffmpegStatus by container.ffmpegBootstrap.status.collectAsState()
     val updateState by container.updateChecker.state.collectAsState()
+    val sleepTimerState by container.sleepTimer.state.collectAsState()
+    val currentHeatmap by container.currentTrackHeatmap.collectAsState()
+    val karaokeState by container.karaokeState.collectAsState()
+    val isOnline by container.networkMonitor.isOnline.collectAsState()
+    val isPlaying by remember {
+        container.playbackSnapshot.map { it.isPlaying }.distinctUntilChanged()
+    }.collectAsState(initial = false)
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var showNerdStats by remember { mutableStateOf(false) }
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
+    var showMeaningDialog by remember { mutableStateOf(false) }
 
     var destination by remember { mutableStateOf<NavDestination>(NavDestination.Home) }
     val backStack = remember { mutableStateListOf<NavDestination>() }
@@ -251,6 +293,14 @@ fun DesktopShell(
         destination = forwardStack.removeAt(forwardStack.lastIndex)
     }
 
+    fun toggleDestination(target: NavDestination) {
+        if (destination == target) {
+            if (backStack.isNotEmpty()) goBack() else navigate(NavDestination.Home)
+        } else {
+            navigate(target)
+        }
+    }
+
     fun openSearchWithQuery(q: String) {
         globalSearchQuery = q
         navigate(NavDestination.Search)
@@ -276,6 +326,7 @@ fun DesktopShell(
                 KeyboardCommand.ExitFullscreenLyrics -> fullscreenPlayer = false
                 KeyboardCommand.OpenCenterLyrics -> navigate(NavDestination.CenterLyrics)
                 KeyboardCommand.OpenAudioStudio -> navigate(NavDestination.AudioStudio)
+                KeyboardCommand.ToggleNerdStats -> showNerdStats = !showNerdStats
             }
         }
     }
@@ -313,10 +364,11 @@ fun DesktopShell(
                     }
                 },
                 onBrowseClick = { navigate(NavDestination.Library) },
-                onOpenAudioStudio = { navigate(NavDestination.AudioStudio) },
-                onOpenStats = { navigate(NavDestination.Stats) },
-                onOpenExtensions = { navigate(NavDestination.Extensions) },
-                onOpenSettings = { navigate(NavDestination.Settings) },
+                onOpenAudioStudio = { toggleDestination(NavDestination.AudioStudio) },
+                onOpenNewReleases = { toggleDestination(NavDestination.NewReleases) },
+                onOpenStats = { toggleDestination(NavDestination.Stats) },
+                onOpenExtensions = { toggleDestination(NavDestination.Extensions) },
+                onOpenSettings = { toggleDestination(NavDestination.Settings) },
                 onOpenAccount = { showSpotifyAuth = true },
             )
 
@@ -325,6 +377,24 @@ fun DesktopShell(
                 status = ffmpegStatus,
                 onInstallClick = { container.ffmpegBootstrap.startDownloadAndInstall() },
             )
+
+            // Network connectivity & Offline Mode banner
+            if (!isOnline || settings.offlineMode) {
+                NetworkOfflineBanner(
+                    isOnline = isOnline,
+                    offlineMode = settings.offlineMode,
+                    onRecheck = {
+                        container.networkMonitor.recheckNow { online ->
+                            container.showToast(if (online) "Соединение с интернетом восстановлено" else "Сеть по-прежнему недоступна")
+                        }
+                    },
+                    onDisableOfflineMode = {
+                        container.updateSettings { it.copy(offlineMode = false) }
+                        container.showToast("Онлайн-режим восстановлен")
+                    },
+                    onOpenDownloads = { navigate(NavDestination.Library) },
+                )
+            }
 
             // 2. Main 3-Pane Floating Row
             Row(
@@ -387,6 +457,7 @@ fun DesktopShell(
                             lyricsOffsetNudgeMs = lyricsOffsetNudgeMs,
                             fontScale = settings.lyricsFontScale,
                             onOpenFullscreen = { fullscreenPlayer = true },
+                            onOpenMeaning = { if (currentTrack != null) showMeaningDialog = true },
                         )
                         NavDestination.Search -> SearchScreen(
                             container = container,
@@ -409,6 +480,31 @@ fun DesktopShell(
                             title = "Любимые треки",
                             onOpenAlbum = { id -> navigate(NavDestination.SpotifyAlbumView(id)) },
                             onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
+                        )
+                        NavDestination.NewReleases -> NewReleasesScreen(
+                            container = container,
+                            onOpenAlbum = { id -> navigate(NavDestination.SpotifyAlbumView(id)) },
+                            onOpenSpotifyAuth = { showSpotifyAuth = true },
+                        )
+                        NavDestination.Podcasts -> PodcastsScreen(
+                            container = container,
+                            onOpenSpotifyAuth = { showSpotifyAuth = true },
+                        )
+                        NavDestination.Audiobooks -> AudiobooksScreen(container)
+                        NavDestination.Wrapped -> WrappedScreen(
+                            container = container,
+                            onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
+                            onOpenSpotifyAuth = { showSpotifyAuth = true },
+                        )
+                        NavDestination.DiscoverReels -> DiscoverReelsScreen(
+                            container = container,
+                            onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
+                        )
+                        NavDestination.AiPlaylistBuilder -> AiPlaylistBuilderScreen(
+                            container = container,
+                            onPlaylistCreated = { id, isSpotify ->
+                                navigate(if (isSpotify) NavDestination.SpotifyPlaylistView(id) else NavDestination.LocalPlaylistView(id))
+                            },
                         )
                         NavDestination.AudioStudio -> AudioStudioScreen(container)
                         NavDestination.Stats -> StatsScreen(
@@ -444,6 +540,14 @@ fun DesktopShell(
                             onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
                         )
                     }
+
+                    if (showNerdStats) {
+                        NerdStatsOverlay(
+                            telemetryFlow = container.audioTelemetry,
+                            onClose = { showNerdStats = false },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(16.dp),
+                        )
+                    }
                 }
 
                 // Right Floating Panel: Now Playing View / Queue
@@ -458,8 +562,21 @@ fun DesktopShell(
                         queue = queue,
                         lyrics = lyrics,
                         artistOverview = artistOverview,
+                        albumDetails = albumDetails,
+                        coverShape = settings.coverShape,
+                        isPlaying = isPlaying,
+                        karaokeState = karaokeState,
+                        onToggleKaraoke = container::toggleKaraoke,
+                        onSetKaraokeVocalLevel = container::setKaraokeVocalLevel,
                         onToggleLike = container::toggleLike,
                         onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
+                        onOpenAlbum = { id -> navigate(NavDestination.SpotifyAlbumView(id)) },
+                        onPlayArtistTrack = { t -> container.playFromList(listOf(t), 0, contextTitle = artistOverview?.name) },
+                        onShareTrack = container::shareTrack,
+                        onOpenMeaning = { if (currentTrack != null) showMeaningDialog = true },
+                        onJumpToBestPart = if (currentHeatmap != null) ({ container.jumpToBestPart() }) else null,
+                        onOpenNerdStats = { showNerdStats = !showNerdStats },
+                        onOpenMusicVideo = { currentTrack?.let(container::openMusicVideoForTrack) },
                         onOpenCenterLyrics = { navigate(NavDestination.CenterLyrics) },
                         onJumpToQueueIndex = container::jumpToQueueIndex,
                         onMoveQueueItem = container::moveQueueItem,
@@ -478,17 +595,15 @@ fun DesktopShell(
                 rightPanelMode = rightPanelMode,
                 isCenterLyricsOpen = destination == NavDestination.CenterLyrics,
                 isAudioStudioOpen = destination == NavDestination.AudioStudio,
+                sleepTimerBadge = sleepTimerState.formatBadge(),
+                hasBestPart = currentHeatmap != null,
                 onToggleRightMode = { target ->
                     rightPanelMode = if (rightPanelMode == target) null else target
                 },
-                onToggleCenterLyrics = {
-                    if (destination == NavDestination.CenterLyrics) {
-                        if (backStack.isNotEmpty()) goBack() else navigate(NavDestination.Home)
-                    } else {
-                        navigate(NavDestination.CenterLyrics)
-                    }
-                },
-                onOpenAudioStudio = { navigate(NavDestination.AudioStudio) },
+                onToggleCenterLyrics = { toggleDestination(NavDestination.CenterLyrics) },
+                onOpenAudioStudio = { toggleDestination(NavDestination.AudioStudio) },
+                onOpenSleepTimer = { showSleepTimerDialog = true },
+                onJumpToBestPart = container::jumpToBestPart,
                 onOpenArtist = { id -> navigate(NavDestination.SpotifyArtistView(id)) },
                 onOpenFullscreen = { fullscreenPlayer = true },
                 container = container,
@@ -503,6 +618,8 @@ fun DesktopShell(
                 lyricsLoading = lyricsLoading,
                 offsetNudgeMs = lyricsOffsetNudgeMs,
                 fontScale = settings.lyricsFontScale,
+                coverShape = settings.coverShape,
+                backdropStyle = settings.playerBackdropStyle,
                 onClose = { fullscreenPlayer = false },
                 container = container,
             )
@@ -543,6 +660,22 @@ fun DesktopShell(
         SpotifyAuthDialog(
             container = container,
             onDismiss = { showSpotifyAuth = false },
+        )
+    }
+
+    if (showSleepTimerDialog) {
+        SleepTimerDialog(
+            container = container,
+            onDismiss = { showSleepTimerDialog = false },
+        )
+    }
+
+    val activeTrackForMeaning = currentTrack
+    if (showMeaningDialog && activeTrackForMeaning != null) {
+        SongMeaningDialog(
+            track = activeTrackForMeaning,
+            container = container,
+            onDismiss = { showMeaningDialog = false },
         )
     }
 
@@ -606,6 +739,47 @@ fun DesktopShell(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun NetworkOfflineBanner(
+    isOnline: Boolean,
+    offlineMode: Boolean,
+    onRecheck: () -> Unit,
+    onDisableOfflineMode: () -> Unit,
+    onOpenDownloads: () -> Unit,
+) {
+    val amber = Color(0xFFF5A623)
+    val message = when {
+        offlineMode && !isOnline -> "Офлайн-режим · Нет подключения к сети. Доступны локальные файлы, загрузки и кэш."
+        offlineMode -> "Включён офлайн-режим. Сетевые запросы заблокированы — доступны локальные файлы, загрузки и кэш."
+        else -> "Нет подключения к интернету. Воспроизведение доступно из локальных файлов, загрузок и умного кэша."
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(amber.copy(alpha = 0.14f))
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = message,
+            color = Color(0xFFFFD68A),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        if (offlineMode) {
+            SpotifyOutlinedPillButton(text = "Выйти из офлайна", onClick = onDisableOfflineMode)
+        }
+        if (!isOnline) {
+            SpotifyOutlinedPillButton(text = "Проверить сеть", onClick = onRecheck)
+        }
+        SpotifyOutlinedPillButton(text = "Мои загрузки", onClick = onOpenDownloads)
     }
 }
 
@@ -707,6 +881,7 @@ private fun SpotifyTopBar(
     onSearchClick: () -> Unit,
     onBrowseClick: () -> Unit,
     onOpenAudioStudio: () -> Unit,
+    onOpenNewReleases: () -> Unit = {},
     onOpenStats: () -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -884,6 +1059,12 @@ private fun SpotifyTopBar(
                 }
             }
             TopUtilityIcon(
+                icon = Icons.Default.Notifications,
+                contentDescription = "Новые релизы",
+                active = current == NavDestination.NewReleases,
+                onClick = onOpenNewReleases,
+            )
+            TopUtilityIcon(
                 icon = Icons.Default.Insights,
                 contentDescription = "Статистика",
                 active = current == NavDestination.Stats,
@@ -980,9 +1161,23 @@ private fun TopCircleIcon(
 @Composable
 private fun DesktopIconTooltip(
     text: String,
+    preferAbove: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val palette = LocalSpotishitPalette.current
+    val placement = if (preferAbove) {
+        TooltipPlacement.ComponentRect(
+            anchor = Alignment.TopCenter,
+            alignment = Alignment.TopCenter,
+            offset = androidx.compose.ui.unit.DpOffset(0.dp, (-8).dp),
+        )
+    } else {
+        TooltipPlacement.ComponentRect(
+            anchor = Alignment.BottomCenter,
+            alignment = Alignment.BottomCenter,
+            offset = androidx.compose.ui.unit.DpOffset(0.dp, 6.dp),
+        )
+    }
     TooltipArea(
         tooltip = {
             Box(
@@ -1002,7 +1197,7 @@ private fun DesktopIconTooltip(
             }
         },
         delayMillis = 450,
-        tooltipPlacement = TooltipPlacement.CursorPoint(offset = androidx.compose.ui.unit.DpOffset(0.dp, 18.dp)),
+        tooltipPlacement = placement,
         content = content,
     )
 }
@@ -1280,6 +1475,65 @@ private fun SpotifyLibrarySidebar(
                 }
             }
 
+            // Quick-access Desktop Modes
+            if (activeChip == null && q.isEmpty()) {
+                item(key = "mode-podcasts") {
+                    LibraryIconRow(
+                        title = "Подкасты",
+                        subtitle = "Шоу и SponsorBlock",
+                        selected = current == NavDestination.Podcasts,
+                        collapsed = collapsed,
+                        gradient = Brush.linearGradient(listOf(Color(0xFF006450), Color(0xFF148A08))),
+                        icon = Icons.Default.Podcasts,
+                        onClick = { onSelect(NavDestination.Podcasts) },
+                    )
+                }
+                item(key = "mode-audiobooks") {
+                    LibraryIconRow(
+                        title = "Аудиокниги",
+                        subtitle = "LibriVox · Бесплатно",
+                        selected = current == NavDestination.Audiobooks,
+                        collapsed = collapsed,
+                        gradient = Brush.linearGradient(listOf(Color(0xFF5D4037), Color(0xFF8D6E63))),
+                        icon = Icons.AutoMirrored.Filled.MenuBook,
+                        onClick = { onSelect(NavDestination.Audiobooks) },
+                    )
+                }
+                item(key = "mode-wrapped") {
+                    LibraryIconRow(
+                        title = "Replay / Итоги",
+                        subtitle = "Топ треков и артистов",
+                        selected = current == NavDestination.Wrapped,
+                        collapsed = collapsed,
+                        gradient = Brush.linearGradient(listOf(Color(0xFFE91429), Color(0xFFFF6B35))),
+                        icon = Icons.Default.AutoAwesome,
+                        onClick = { onSelect(NavDestination.Wrapped) },
+                    )
+                }
+                item(key = "mode-reels") {
+                    LibraryIconRow(
+                        title = "Лента превью",
+                        subtitle = "Открытие музыки",
+                        selected = current == NavDestination.DiscoverReels,
+                        collapsed = collapsed,
+                        gradient = Brush.linearGradient(listOf(Color(0xFF7B2CBF), Color(0xFFC77DFF))),
+                        icon = Icons.Default.Explore,
+                        onClick = { onSelect(NavDestination.DiscoverReels) },
+                    )
+                }
+                item(key = "mode-aimix") {
+                    LibraryIconRow(
+                        title = "AI-миксы",
+                        subtitle = "Генератор плейлистов",
+                        selected = current == NavDestination.AiPlaylistBuilder,
+                        collapsed = collapsed,
+                        gradient = Brush.linearGradient(listOf(Color(0xFF0077B6), Color(0xFF00B4D8))),
+                        icon = Icons.Default.AutoFixHigh,
+                        onClick = { onSelect(NavDestination.AiPlaylistBuilder) },
+                    )
+                }
+            }
+
             // Spotify Playlists
             items(shownSpotifyPlaylists, key = { "sp-${it.id}" }) { pl ->
                 LibraryImageRow(
@@ -1463,6 +1717,7 @@ private fun CenterLyricsDestination(
     lyricsOffsetNudgeMs: Long,
     fontScale: Float,
     onOpenFullscreen: () -> Unit,
+    onOpenMeaning: () -> Unit = {},
 ) {
     DisposableEffect(Unit) {
         container.audioEngine.acquireSpectrum()
@@ -1470,6 +1725,8 @@ private fun CenterLyricsDestination(
     }
     val snapshot by container.playbackSnapshot.collectAsState()
     val spectrumBars by container.spectrumBars.collectAsState()
+    val settings by container.settingsRepository.settings.collectAsState()
+    val karaokeState by container.karaokeState.collectAsState()
     val track = snapshot.currentTrack
     val artPalette = rememberArtworkPalette(
         artworkPath = track?.artworkPath,
@@ -1481,6 +1738,7 @@ private fun CenterLyricsDestination(
     AdaptiveMeshBackdrop(
         artworkPalette = artPalette,
         beatEnergy = if (snapshot.isPlaying) beatEnergy else 0f,
+        style = settings.playerBackdropStyle,
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -1510,9 +1768,56 @@ private fun CenterLyricsDestination(
                         Text("Текст песни", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
-                IconButton(onClick = onOpenFullscreen, enabled = track != null) {
-                    Icon(Icons.Default.OpenInFull, contentDescription = "На весь экран", tint = Color.White)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (track != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (karaokeState.isOn) artPalette.accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.14f),
+                                )
+                                .clickable(onClick = container::toggleKaraoke)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Mic,
+                                contentDescription = null,
+                                tint = if (karaokeState.isOn) Color.Black else Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = when (karaokeState.mode) {
+                                    KaraokeMode.AI -> "AI Караоке"
+                                    KaraokeMode.PREPARING -> "Караоке…"
+                                    KaraokeMode.SIMPLE -> "Караоке"
+                                    KaraokeMode.OFF -> "AI Караоке"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (karaokeState.isOn) Color.Black else Color.White,
+                            )
+                        }
+                        SpotifyOutlinedPillButton(
+                            text = "О песне (Genius)",
+                            icon = Icons.Default.AutoAwesome,
+                            onClick = onOpenMeaning,
+                        )
+                    }
+                    IconButton(onClick = onOpenFullscreen, enabled = track != null) {
+                        Icon(Icons.Default.OpenInFull, contentDescription = "На весь экран", tint = Color.White)
+                    }
                 }
+            }
+            if (karaokeState.isOn && track != null) {
+                KaraokeControlBar(
+                    state = karaokeState,
+                    onVocalLevelChange = container::setKaraokeVocalLevel,
+                    onDisable = container::toggleKaraoke,
+                    onDarkBackdrop = true,
+                    modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp),
+                )
             }
             StudioLyricsView(
                 lyrics = lyrics,
@@ -1539,9 +1844,13 @@ private fun SpotifyBottomPlayerBar(
     rightPanelMode: RightPanelMode?,
     isCenterLyricsOpen: Boolean,
     isAudioStudioOpen: Boolean,
+    sleepTimerBadge: String = "",
+    hasBestPart: Boolean = false,
     onToggleRightMode: (RightPanelMode) -> Unit,
     onToggleCenterLyrics: () -> Unit,
     onOpenAudioStudio: () -> Unit,
+    onOpenSleepTimer: () -> Unit = {},
+    onJumpToBestPart: () -> Unit = {},
     onOpenArtist: (String) -> Unit,
     onOpenFullscreen: () -> Unit,
     container: AppContainer,
@@ -1613,6 +1922,19 @@ private fun SpotifyBottomPlayerBar(
                     onClick = { container.toggleLike(track) },
                     size = 20.dp,
                 )
+                DesktopIconTooltip(text = "Поделиться ссылкой", preferAbove = true) {
+                    IconButton(
+                        onClick = { container.shareTrack(track) },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Share,
+                            contentDescription = "Поделиться ссылкой",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             } else {
                 Spacer(Modifier.width(1.dp))
             }
@@ -1731,6 +2053,22 @@ private fun SpotifyBottomPlayerBar(
                 active = isAudioStudioOpen,
                 onClick = onOpenAudioStudio,
             )
+            if (hasBestPart) {
+                TransportToggleIcon(
+                    icon = Icons.Default.LocalFireDepartment,
+                    contentDescription = "Лучший момент трека",
+                    active = true,
+                    onClick = onJumpToBestPart,
+                )
+            }
+            Box(contentAlignment = Alignment.Center) {
+                TransportToggleIcon(
+                    icon = Icons.Default.Bedtime,
+                    contentDescription = if (sleepTimerBadge.isNotBlank()) "Таймер сна: $sleepTimerBadge" else "Таймер сна",
+                    active = sleepTimerBadge.isNotBlank(),
+                    onClick = onOpenSleepTimer,
+                )
+            }
             IconButton(onClick = container::toggleMute, modifier = Modifier.size(30.dp)) {
                 Icon(
                     if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
@@ -1764,17 +2102,18 @@ private fun TransportToggleIcon(
     onClick: () -> Unit,
 ) {
     val palette = LocalSpotishitPalette.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val hovered by interactionSource.collectIsHoveredAsState()
+    val hoverSource = remember { MutableInteractionSource() }
+    val hovered by hoverSource.collectIsHoveredAsState()
 
-    DesktopIconTooltip(text = contentDescription) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
+    DesktopIconTooltip(text = contentDescription, preferAbove = true) {
+        Box(
             modifier = Modifier
-                .size(30.dp)
-                .hoverable(interactionSource)
-                .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
-            verticalArrangement = Arrangement.Center,
+                .size(34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (hovered) palette.surfaceRaised else Color.Transparent)
+                .hoverable(hoverSource)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
         ) {
             Icon(
                 icon,
@@ -1786,13 +2125,16 @@ private fun TransportToggleIcon(
                 },
                 modifier = Modifier.size(19.dp),
             )
-            Spacer(Modifier.height(2.dp))
-            Box(
-                modifier = Modifier
-                    .size(4.dp)
-                    .clip(CircleShape)
-                    .background(if (active) palette.accent else Color.Transparent),
-            )
+            if (active) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 2.dp)
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent),
+                )
+            }
         }
     }
 }
@@ -1805,6 +2147,8 @@ private fun FullscreenNowPlayingOverlay(
     lyricsLoading: Boolean,
     offsetNudgeMs: Long,
     fontScale: Float,
+    coverShape: CoverShape,
+    backdropStyle: com.music.spotui.desktop.domain.model.PlayerBackdropStyle,
     onClose: () -> Unit,
     container: AppContainer,
 ) {
@@ -1814,6 +2158,7 @@ private fun FullscreenNowPlayingOverlay(
     }
     val snapshot by container.playbackSnapshot.collectAsState()
     val spectrum by container.spectrumBars.collectAsState()
+    val karaokeState by container.karaokeState.collectAsState()
     val track = snapshot.currentTrack
     var previewSeek by remember(track?.id) { mutableStateOf<Float?>(null) }
 
@@ -1831,6 +2176,7 @@ private fun FullscreenNowPlayingOverlay(
     AdaptiveMeshBackdrop(
         artworkPalette = artPalette,
         beatEnergy = if (snapshot.isPlaying) beatEnergy else 0f,
+        style = backdropStyle,
         modifier = Modifier.fillMaxSize(),
     ) {
         IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(20.dp)) {
@@ -1843,11 +2189,13 @@ private fun FullscreenNowPlayingOverlay(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.width(380.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                ArtworkThumbnail(
+                StyledTrackArtwork(
                     artworkPath = track?.artworkPath,
                     artworkUrl = track?.artworkUrl,
-                    size = 332.dp,
-                    shape = RoundedCornerShape(12.dp),
+                    coverShape = coverShape,
+                    isPlaying = snapshot.isPlaying,
+                    roundedCorner = 12.dp,
+                    modifier = Modifier.size(332.dp),
                 )
                 Spacer(Modifier.height(22.dp))
                 Row(
@@ -1941,6 +2289,28 @@ private fun FullscreenNowPlayingOverlay(
                         active = queue.repeatMode != RepeatMode.OFF,
                         onClick = { container.queueController.cycleRepeatMode() },
                     )
+                }
+                Spacer(Modifier.height(14.dp))
+                if (karaokeState.isOn) {
+                    KaraokeControlBar(
+                        state = karaokeState,
+                        onVocalLevelChange = container::setKaraokeVocalLevel,
+                        onDisable = container::toggleKaraoke,
+                        onDarkBackdrop = true,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .clickable(enabled = track != null, onClick = container::toggleKaraoke)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Text("AI Караоке", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    }
                 }
             }
 

@@ -167,6 +167,25 @@ class YouTubeStreamResolver(
         persistVideoMap()
     }
 
+    fun peekVideoId(trackId: String): String? = videoIdCache[trackId]
+
+    suspend fun resolveVideoId(track: Track): String? = withContext(Dispatchers.IO) {
+        ensureVisitorData()
+        videoIdCache[track.id] ?: matchVideoId(track)?.also { found ->
+            putVideoIdMapping(track.id, found)
+        }
+    }
+
+    suspend fun resolveMusicVideoId(track: Track): String? = withContext(Dispatchers.IO) {
+        ensureVisitorData()
+        val leadArtist = track.artist.split(ARTIST_SEP).firstOrNull()?.trim().orEmpty()
+        val query = "${withoutFeatures(track.title)} $leadArtist official music video".trim()
+        val videoResults = runCatching {
+            YouTube.search(query, YouTube.SearchFilter.FILTER_VIDEO).getOrNull()?.items?.filterIsInstance<SongItem>().orEmpty()
+        }.getOrDefault(emptyList())
+        videoResults.firstOrNull()?.id ?: resolveVideoId(track)
+    }
+
     internal fun getMappedVideoId(trackId: String): String? = videoIdCache[trackId]
 
     private fun buildClientOrder(): List<YouTubeClient> {

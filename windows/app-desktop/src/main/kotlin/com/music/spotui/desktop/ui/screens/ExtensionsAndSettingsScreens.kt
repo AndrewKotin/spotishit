@@ -61,7 +61,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.desktop.domain.model.AudioQualityTier
+import com.music.spotui.desktop.domain.model.CoverShape
 import com.music.spotui.desktop.domain.model.LookStyle
+import com.music.spotui.desktop.domain.model.PlayerBackdropStyle
 import com.music.spotui.desktop.domain.model.ThemePreset
 import com.music.spotui.desktop.state.AppContainer
 import com.music.spotui.desktop.state.CURRENT_APP_VERSION
@@ -355,6 +357,30 @@ fun SettingsScreen(container: AppContainer) {
                     )
                 }
             }
+            Spacer(Modifier.height(14.dp))
+            Text("Форма обложки плеера", fontSize = 12.sp, color = palette.textSecondary, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(8.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CoverShape.entries.forEach { shape ->
+                    SpotifyPillChip(
+                        label = shape.displayName,
+                        selected = settings.coverShape == shape,
+                        onClick = { container.updateSettings { it.copy(coverShape = shape) } },
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("Фон плеера и текста", fontSize = 12.sp, color = palette.textSecondary, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(8.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PlayerBackdropStyle.entries.forEach { style ->
+                    SpotifyPillChip(
+                        label = style.displayName,
+                        selected = settings.playerBackdropStyle == style,
+                        onClick = { container.updateSettings { it.copy(playerBackdropStyle = style) } },
+                    )
+                }
+            }
         }
 
         // Локальные папки с музыкой
@@ -467,7 +493,20 @@ fun SettingsScreen(container: AppContainer) {
                     )
                 }
             }
+            Spacer(Modifier.height(14.dp))
+            SettingToggleRow(
+                title = "Офлайн-режим",
+                subtitle = "Воспроизводить только локальные файлы, загрузки и треки из умного кэша без сетевых запросов",
+                checked = settings.offlineMode,
+                onChange = { v ->
+                    container.updateSettings { it.copy(offlineMode = v) }
+                    container.showToast(if (v) "Офлайн-режим включён" else "Онлайн-режим восстановлен")
+                },
+            )
         }
+
+        // Устройство вывода звука
+        AudioOutputDeviceCard(container)
 
         // Интеграция с Windows
         StudioCard(title = "Интеграция с Windows") {
@@ -516,6 +555,36 @@ fun SettingsScreen(container: AppContainer) {
                 checked = settings.prefetchNextTrack,
                 onChange = { v -> container.updateSettings { it.copy(prefetchNextTrack = v) } },
             )
+            SettingToggleRow(
+                title = "Пропуск рекламы в подкастах (SponsorBlock)",
+                subtitle = "Автоматически пропускать спонсорские вставки, интро и аутро в выпусках",
+                checked = settings.sponsorSkipEnabled,
+                onChange = { v -> container.updateSettings { it.copy(sponsorSkipEnabled = v) } },
+            )
+            val lanUrl by container.lanServer.runningUrl.collectAsState()
+            SettingToggleRow(
+                title = "Веб-пульт по локальной сети (LAN)",
+                subtitle = if (lanUrl != null) "Активен: $lanUrl — откройте с телефона в той же Wi-Fi сети" else "Управление плеером с телефона/планшета в локальной сети",
+                checked = settings.lanRemoteEnabled,
+                onChange = { v -> container.updateSettings { it.copy(lanRemoteEnabled = v) } },
+            )
+            if (lanUrl != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(lanUrl!!, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = palette.accent, modifier = Modifier.weight(1f))
+                    SpotifyOutlinedPillButton(
+                        text = "Скопировать адрес",
+                        onClick = {
+                            if (com.music.spotui.desktop.state.ShareLinkBuilder.copyToClipboard(lanUrl!!)) {
+                                container.showToast("Адрес LAN-пульта скопирован")
+                            }
+                        },
+                    )
+                }
+            }
         }
 
         // Источники пословных текстов

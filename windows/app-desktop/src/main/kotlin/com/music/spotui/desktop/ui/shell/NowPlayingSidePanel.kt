@@ -11,6 +11,13 @@
 
 package com.music.spotui.desktop.ui.shell
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +27,8 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -37,9 +46,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.OndemandVideo
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -59,21 +74,30 @@ import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.metrolist.spotify.SpotifyArtistOverview
+import com.metrolist.spotify.models.SpotifyAlbum
+import com.music.spotui.desktop.audio.karaoke.KaraokeMode
+import com.music.spotui.desktop.audio.karaoke.KaraokeState
+import com.music.spotui.desktop.domain.model.CoverShape
 import com.music.spotui.desktop.domain.model.LyricsDocument
 import com.music.spotui.desktop.domain.model.PlaybackSnapshot
 import com.music.spotui.desktop.domain.model.QueueState
 import com.music.spotui.desktop.domain.model.Track
 import com.music.spotui.desktop.streaming.SpotifyCatalogService.Companion.bestUrl
+import com.music.spotui.desktop.streaming.SpotifyCatalogService.Companion.toDesktopTrack
 import com.music.spotui.desktop.theme.LocalSpotishitPalette
 import com.music.spotui.desktop.ui.components.ArtworkThumbnail
 import com.music.spotui.desktop.ui.components.SpotifyAddCircleButton
+import com.music.spotui.desktop.ui.components.SpotifySlimSlider
 import com.music.spotui.desktop.ui.components.formatCompactNumber
 import com.music.spotui.desktop.ui.components.onRightClick
 import com.music.spotui.desktop.ui.components.rememberArtworkColor
@@ -95,8 +119,21 @@ fun NowPlayingSidePanel(
     queue: QueueState,
     lyrics: LyricsDocument?,
     artistOverview: SpotifyArtistOverview?,
+    albumDetails: SpotifyAlbum? = null,
+    coverShape: CoverShape = CoverShape.ROUNDED,
+    isPlaying: Boolean = false,
+    karaokeState: KaraokeState = KaraokeState(),
+    onToggleKaraoke: () -> Unit = {},
+    onSetKaraokeVocalLevel: (Float) -> Unit = {},
     onToggleLike: (Track) -> Unit,
     onOpenArtist: (String) -> Unit,
+    onOpenAlbum: (String) -> Unit = {},
+    onPlayArtistTrack: (Track) -> Unit = {},
+    onShareTrack: (Track) -> Unit = {},
+    onOpenMeaning: () -> Unit = {},
+    onJumpToBestPart: (() -> Unit)? = null,
+    onOpenNerdStats: () -> Unit = {},
+    onOpenMusicVideo: (() -> Unit)? = null,
     onOpenCenterLyrics: () -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
@@ -158,11 +195,13 @@ fun NowPlayingSidePanel(
                             .padding(bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        // Hero square artwork
-                        ArtworkThumbnail(
+                        // Hero artwork styled by user preference (Rounded / Square / Circle / Rotating Vinyl)
+                        StyledTrackArtwork(
                             artworkPath = track.artworkPath,
                             artworkUrl = track.artworkUrl,
-                            shape = RoundedCornerShape(8.dp),
+                            coverShape = coverShape,
+                            isPlaying = isPlaying,
+                            roundedCorner = 8.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1f),
@@ -200,6 +239,17 @@ fun NowPlayingSidePanel(
                                 onClick = { onToggleLike(track) },
                                 size = 24.dp,
                             )
+                            IconButton(
+                                onClick = { onShareTrack(track) },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = "Поделиться ссылкой",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
 
                         // Live Lyrics Preview Card («Предпросмотр текста»)
@@ -224,12 +274,30 @@ fun NowPlayingSidePanel(
                             onOpenArtist = {
                                 track.spotifyArtistId?.takeIf { it.isNotBlank() }?.let(onOpenArtist)
                             },
+                            onOpenRelatedArtist = onOpenArtist,
+                            onPlayTrack = onPlayArtistTrack,
                         )
 
                         // «Сведения» card
                         CreditsCard(
                             track = track,
                             sourceLabel = activeSourceLabel,
+                            albumDetails = albumDetails,
+                            onOpenArtist = {
+                                track.spotifyArtistId?.takeIf { it.isNotBlank() }?.let(onOpenArtist)
+                            },
+                            onOpenAlbum = {
+                                val albId = albumDetails?.id?.takeIf { it.isNotBlank() }
+                                    ?: track.spotifyAlbumId?.takeIf { it.isNotBlank() }
+                                if (albId != null) onOpenAlbum(albId)
+                            },
+                            onOpenMeaning = onOpenMeaning,
+                            onJumpToBestPart = onJumpToBestPart,
+                            onOpenNerdStats = onOpenNerdStats,
+                            onOpenMusicVideo = onOpenMusicVideo,
+                            karaokeState = karaokeState,
+                            onToggleKaraoke = onToggleKaraoke,
+                            onSetKaraokeVocalLevel = onSetKaraokeVocalLevel,
                         )
                     }
                 }
@@ -244,7 +312,96 @@ fun NowPlayingSidePanel(
                     onRemoveItem = onRemoveQueueItem,
                     onRemoveManual = onRemoveManualQueueItem,
                     onClearManual = onClearManualQueue,
+                    onShareTrack = onShareTrack,
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun StyledTrackArtwork(
+    artworkPath: String?,
+    artworkUrl: String?,
+    coverShape: CoverShape,
+    isPlaying: Boolean,
+    roundedCorner: Dp = 8.dp,
+    modifier: Modifier = Modifier,
+) {
+    when (coverShape) {
+        CoverShape.ROUNDED -> ArtworkThumbnail(
+            artworkPath = artworkPath,
+            artworkUrl = artworkUrl,
+            shape = RoundedCornerShape(roundedCorner),
+            modifier = modifier,
+        )
+        CoverShape.SQUARE -> ArtworkThumbnail(
+            artworkPath = artworkPath,
+            artworkUrl = artworkUrl,
+            shape = RoundedCornerShape(0.dp),
+            modifier = modifier,
+        )
+        CoverShape.CIRCLE -> ArtworkThumbnail(
+            artworkPath = artworkPath,
+            artworkUrl = artworkUrl,
+            shape = CircleShape,
+            modifier = modifier,
+        )
+        CoverShape.VINYL -> {
+            val rotation = if (isPlaying) {
+                val infinite = rememberInfiniteTransition()
+                val angle by infinite.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 12_000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart,
+                    ),
+                )
+                angle
+            } else 0f
+            Box(
+                modifier = modifier
+                    .clip(CircleShape)
+                    .background(Color(0xFF0E0E11))
+                    .rotate(rotation),
+                contentAlignment = Alignment.Center,
+            ) {
+                // Concentric vinyl grooves
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val maxR = size.minDimension / 2f
+                    drawCircle(color = Color(0xFF1A1A20), radius = maxR)
+                    val grooveRadii = listOf(0.94f, 0.87f, 0.80f, 0.73f)
+                    grooveRadii.forEach { frac ->
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.06f),
+                            radius = maxR * frac,
+                            style = Stroke(width = 1.2f),
+                        )
+                    }
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.12f),
+                        radius = maxR * 0.99f,
+                        style = Stroke(width = 2f),
+                    )
+                }
+                // Album label covering the inner 62% of the vinyl disc
+                ArtworkThumbnail(
+                    artworkPath = artworkPath,
+                    artworkUrl = artworkUrl,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxSize(0.62f)
+                        .border(2.dp, Color(0xFF09090C), CircleShape),
+                )
+                // Center spindle hole
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize(0.11f)
+                        .clip(CircleShape)
+                        .background(Color(0xFF101014))
+                        .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
                 )
             }
         }
@@ -351,99 +508,327 @@ private fun LyricsPreviewCard(
     }
 }
 
+private val MONTHS_GENITIVE_RU = arrayOf(
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+)
+
+private val MONTHS_NOMINATIVE_RU = arrayOf(
+    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
+)
+
+internal fun formatReleaseDateRu(raw: String?, fallbackYear: Int = 0): String? {
+    val clean = raw?.substringBefore('T')?.trim().orEmpty()
+    val parts = clean.split('-')
+    if (clean.isNotEmpty() && parts.isNotEmpty()) {
+        val year = parts[0].toIntOrNull()
+        if (year != null && year in 1900..2100) {
+            val month = parts.getOrNull(1)?.toIntOrNull()
+            val day = parts.getOrNull(2)?.toIntOrNull()
+            if (month != null && month in 1..12) {
+                if (day != null && day in 1..31) {
+                    return "$day ${MONTHS_GENITIVE_RU[month - 1]} $year"
+                }
+                return "${MONTHS_NOMINATIVE_RU[month - 1]} $year"
+            }
+            return year.toString()
+        }
+    }
+    return fallbackYear.takeIf { it > 0 }?.toString()
+}
+
+private fun pluralizeTracksRu(count: Int): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    val word = when {
+        mod100 in 11..14 -> "треков"
+        mod10 == 1 -> "трек"
+        mod10 in 2..4 -> "трека"
+        else -> "треков"
+    }
+    return "$count $word"
+}
+
+private fun albumTypeLabelRu(raw: String?): String = when (raw?.lowercase()) {
+    "single" -> "Сингл"
+    "compilation" -> "Сборник"
+    "ep" -> "EP"
+    else -> "Альбом"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AboutArtistCard(
     track: Track,
     overview: SpotifyArtistOverview?,
     onOpenArtist: () -> Unit,
+    onOpenRelatedArtist: (String) -> Unit,
+    onPlayTrack: (Track) -> Unit,
 ) {
     val palette = LocalSpotishitPalette.current
     val avatarUrl = overview?.avatarImages?.bestUrl() ?: track.artworkUrl
+    val bannerUrl = overview?.galleryImages?.bestUrl() ?: overview?.headerImages?.bestUrl()
     val hasArtistPage = !track.spotifyArtistId.isNullOrBlank()
+    val bio = remember(overview?.biography) {
+        overview?.biography?.replace(Regex("<[^>]+>"), "")?.trim().orEmpty()
+    }
+    var bioExpanded by remember(overview?.id) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(palette.surfaceRaised)
-            .clickable(enabled = hasArtistPage, onClick = onOpenArtist)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .background(palette.surfaceRaised),
     ) {
-        Text(
-            text = "Об исполнителе",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            color = palette.textPrimary,
-        )
-        ArtworkThumbnail(
-            artworkPath = if (avatarUrl == null) track.artworkPath else null,
-            artworkUrl = avatarUrl,
-            size = 64.dp,
-            shape = CircleShape,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        if (!bannerUrl.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(136.dp)
+                    .clickable(enabled = hasArtistPage, onClick = onOpenArtist),
+            ) {
+                ArtworkThumbnail(
+                    artworkUrl = bannerUrl,
+                    shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.45f),
+                                0.55f to Color.Transparent,
+                                1f to palette.surfaceRaised.copy(alpha = 0.88f),
+                            ),
+                        ),
+                )
+                Text(
+                    text = "Об исполнителе",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = if (bannerUrl.isNullOrBlank()) 16.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Text(
-                        text = overview?.name?.ifBlank { track.displayArtist } ?: track.displayArtist,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (overview?.verified == true) {
-                        Icon(
-                            Icons.Default.Verified,
-                            contentDescription = "Подтверждён",
-                            tint = Color(0xFF3D91F4),
-                            modifier = Modifier.size(16.dp),
+            if (bannerUrl.isNullOrBlank()) {
+                Text(
+                    text = "Об исполнителе",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                )
+                ArtworkThumbnail(
+                    artworkPath = if (avatarUrl == null) track.artworkPath else null,
+                    artworkUrl = avatarUrl,
+                    size = 64.dp,
+                    shape = CircleShape,
+                    modifier = Modifier.clickable(enabled = hasArtistPage, onClick = onOpenArtist),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.clickable(enabled = hasArtistPage, onClick = onOpenArtist),
+                    ) {
+                        Text(
+                            text = overview?.name?.ifBlank { track.displayArtist } ?: track.displayArtist,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (overview?.verified == true) {
+                            Icon(
+                                Icons.Default.Verified,
+                                contentDescription = "Подтверждён",
+                                tint = Color(0xFF3D91F4),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    overview?.monthlyListeners?.let { listeners ->
+                        Text(
+                            text = "${formatCompactNumber(listeners)} слушателей за месяц",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                            maxLines = 1,
                         )
                     }
                 }
-                overview?.monthlyListeners?.let { listeners ->
+                if (hasArtistPage) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .border(1.dp, palette.outline, RoundedCornerShape(50))
+                            .clickable(onClick = onOpenArtist)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "Открыть",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                        )
+                    }
+                }
+            }
+
+            if (overview != null && (overview.popularReleases.isNotEmpty() || overview.appearsOn.isNotEmpty())) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (overview.popularReleases.isNotEmpty()) {
+                        Text(
+                            text = "Релизов: ${overview.popularReleases.size}",
+                            fontSize = 11.sp,
+                            color = palette.textSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(palette.surfaceSoft)
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                    if (overview.appearsOn.isNotEmpty()) {
+                        Text(
+                            text = "На фитах: ${overview.appearsOn.size}",
+                            fontSize = 11.sp,
+                            color = palette.textSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(palette.surfaceSoft)
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+
+            if (bio.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "${formatCompactNumber(listeners)} слушателей за месяц",
+                        text = bio,
                         fontSize = 12.sp,
+                        lineHeight = 17.sp,
                         color = palette.textSecondary,
-                        maxLines = 1,
+                        maxLines = if (bioExpanded) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (bio.length > 150) {
+                        Text(
+                            text = if (bioExpanded) "Свернуть" else "Показать полностью",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                            modifier = Modifier.clickable { bioExpanded = !bioExpanded },
+                        )
+                    }
                 }
             }
-            if (hasArtistPage) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .border(1.dp, palette.outline, RoundedCornerShape(50))
-                        .clickable(onClick = onOpenArtist)
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
+
+            val topTracks = overview?.topTracks.orEmpty().take(3)
+            if (topTracks.isNotEmpty()) {
+                HorizontalDivider(color = palette.outline.copy(alpha = 0.45f))
+                Text(
+                    text = "Популярные треки",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    topTracks.forEach { entry ->
+                        val dt = entry.track.toDesktopTrack()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onPlayTrack(dt) }
+                                .padding(vertical = 3.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            ArtworkThumbnail(
+                                artworkUrl = dt.artworkUrl,
+                                size = 34.dp,
+                                shape = RoundedCornerShape(4.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = dt.title,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                entry.playcount?.let { plays ->
+                                    Text(
+                                        text = "${formatCompactNumber(plays)} прослушиваний",
+                                        fontSize = 11.sp,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val related = overview?.relatedArtists.orEmpty().filter { it.id.isNotBlank() }.take(4)
+            if (related.isNotEmpty()) {
+                HorizontalDivider(color = palette.outline.copy(alpha = 0.45f))
+                Text(
+                    text = "Похожие исполнители",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = "Открыть",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
-                    )
+                    related.forEach { rel ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(palette.surfaceSoft)
+                                .clickable { onOpenRelatedArtist(rel.id) }
+                                .padding(start = 3.dp, end = 9.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ArtworkThumbnail(
+                                artworkUrl = rel.images.bestUrl(),
+                                size = 20.dp,
+                                shape = CircleShape,
+                            )
+                            Text(
+                                text = rel.name,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
-        }
-        overview?.biography?.takeIf { it.isNotBlank() }?.let { bio ->
-            Text(
-                text = bio.replace(Regex("<[^>]+>"), "").trim(),
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = palette.textSecondary,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -452,8 +837,27 @@ private fun AboutArtistCard(
 private fun CreditsCard(
     track: Track,
     sourceLabel: String,
+    albumDetails: SpotifyAlbum?,
+    onOpenArtist: () -> Unit,
+    onOpenAlbum: () -> Unit,
+    onOpenMeaning: () -> Unit = {},
+    onJumpToBestPart: (() -> Unit)? = null,
+    onOpenNerdStats: () -> Unit = {},
+    onOpenMusicVideo: (() -> Unit)? = null,
+    karaokeState: KaraokeState = KaraokeState(),
+    onToggleKaraoke: () -> Unit = {},
+    onSetKaraokeVocalLevel: (Float) -> Unit = {},
 ) {
     val palette = LocalSpotishitPalette.current
+    val hasArtistPage = !track.spotifyArtistId.isNullOrBlank()
+    val hasAlbumPage = !albumDetails?.id.isNullOrBlank() || !track.spotifyAlbumId.isNullOrBlank()
+    val releaseFormatted = formatReleaseDateRu(albumDetails?.releaseDate ?: track.releaseDate, fallbackYear = track.year)
+    val formatText = albumDetails?.let { alb ->
+        val kind = albumTypeLabelRu(alb.albumType)
+        if (alb.totalTracks > 0) "$kind · ${pluralizeTracksRu(alb.totalTracks)}" else kind
+    }
+    val copyright = albumDetails?.copyrights?.firstOrNull()?.text?.trim()?.takeIf { it.isNotEmpty() }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -468,19 +872,172 @@ private fun CreditsCard(
             fontWeight = FontWeight.Bold,
             color = palette.textPrimary,
         )
-        CreditRow("Исполнитель", track.displayArtist)
-        CreditRow("Альбом", track.displayAlbum)
+        CreditRow(
+            label = "Исполнитель",
+            value = track.displayArtist,
+            onClick = if (hasArtistPage) onOpenArtist else null,
+        )
+        CreditRow(
+            label = "Альбом",
+            value = track.displayAlbum,
+            onClick = if (hasAlbumPage) onOpenAlbum else null,
+        )
+        if (!releaseFormatted.isNullOrBlank()) {
+            CreditRow("Дата релиза", releaseFormatted)
+        }
+        if (!formatText.isNullOrBlank()) {
+            CreditRow("Формат релиза", formatText)
+        }
+        albumDetails?.label?.takeIf { it.isNotBlank() }?.let { label ->
+            CreditRow("Лейбл", label)
+        }
         val quality = track.qualityBadge.ifBlank { sourceLabel }
         if (quality.isNotBlank()) {
             CreditRow("Источник / Качество", quality)
+        }
+        if (copyright != null) {
+            HorizontalDivider(color = palette.outline.copy(alpha = 0.4f))
+            Text(
+                text = copyright,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = palette.textSecondary.copy(alpha = 0.8f),
+            )
+        }
+        HorizontalDivider(color = palette.outline.copy(alpha = 0.4f))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.surfaceSoft)
+                    .clickable(onClick = onOpenMeaning)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Icons.Default.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                Text("Genius", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+            }
+            if (onJumpToBestPart != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.surfaceSoft)
+                        .clickable(onClick = onJumpToBestPart)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Default.LocalFireDepartment, null, tint = Color(0xFFFF8C42), modifier = Modifier.size(14.dp))
+                    Text("Лучший момент", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.surfaceSoft)
+                    .clickable(onClick = onOpenNerdStats)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Icons.Default.GraphicEq, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                Text("Телеметрия", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+            }
+            if (onOpenMusicVideo != null && track.sourceType != com.music.spotui.desktop.domain.model.TrackSourceType.LOCAL) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.surfaceSoft)
+                        .clickable(onClick = onOpenMusicVideo)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Default.OndemandVideo, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                    Text("Клип", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (karaokeState.isOn) palette.accent.copy(alpha = 0.22f) else palette.surfaceSoft)
+                    .clickable(onClick = onToggleKaraoke)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    Icons.Default.Mic,
+                    null,
+                    tint = if (karaokeState.isOn) palette.accent else palette.textSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    "Караоке",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (karaokeState.isOn) palette.accent else palette.textPrimary,
+                )
+                if (karaokeState.mode == KaraokeMode.AI) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(palette.accent))
+                }
+            }
+        }
+        if (karaokeState.isOn) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.surfaceSoft.copy(alpha = 0.65f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val pct = (karaokeState.vocalLevel * 100f).toInt()
+                val statusLabel = when (karaokeState.mode) {
+                    KaraokeMode.AI -> "AI MDX-Net"
+                    KaraokeMode.PREPARING -> karaokeState.detail ?: "Подготовка…"
+                    KaraokeMode.SIMPLE -> karaokeState.detail ?: "Базовый режим"
+                    KaraokeMode.OFF -> ""
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Вокал: $pct%", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                    Text(
+                        statusLabel,
+                        fontSize = 10.sp,
+                        color = if (karaokeState.mode == KaraokeMode.AI) palette.accent else Color(0xFFF5A623),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                SpotifySlimSlider(
+                    value = karaokeState.vocalLevel.coerceIn(0f, 1f),
+                    onValueChange = onSetKaraokeVocalLevel,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun CreditRow(label: String, value: String) {
+private fun CreditRow(
+    label: String,
+    value: String,
+    onClick: (() -> Unit)? = null,
+) {
     val palette = LocalSpotishitPalette.current
-    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+    ) {
         Text(value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(label, fontSize = 12.sp, color = palette.textSecondary, maxLines = 1)
     }
@@ -494,6 +1051,7 @@ internal fun QueueSidebar(
     onRemoveItem: (Int) -> Unit,
     onRemoveManual: (Int) -> Unit,
     onClearManual: () -> Unit,
+    onShareTrack: (Track) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpotishitPalette.current
@@ -511,7 +1069,7 @@ internal fun QueueSidebar(
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
                 )
             }
-            item { QueueTrackCard(cur, active = true, onClick = {}) }
+            item { QueueTrackCard(cur, active = true, onClick = {}, onShare = { onShareTrack(cur) }) }
         }
         if (queue.manualUpNext.isNotEmpty()) {
             item {
@@ -530,12 +1088,27 @@ internal fun QueueSidebar(
                     active = false,
                     onClick = {},
                     onRemove = { onRemoveManual(mIdx) },
+                    onShare = { onShareTrack(entry.track) },
                 )
             }
         }
         val upcomingContext = if (queue.currentIndex in queue.items.indices && queue.currentIndex + 1 < queue.items.size) {
             queue.items.subList(queue.currentIndex + 1, queue.items.size)
         } else emptyList()
+        if (queue.currentTrack == null && queue.manualUpNext.isEmpty() && upcomingContext.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Очередь пуста. Включите любой трек или добавьте его в очередь.",
+                        color = palette.textSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
         if (upcomingContext.isNotEmpty()) {
             item {
                 Text(
@@ -555,6 +1128,7 @@ internal fun QueueSidebar(
                     onMoveUp = if (offset > 0) ({ onMoveItem(absIdx, absIdx - 1) }) else null,
                     onMoveDown = if (offset < upcomingContext.lastIndex) ({ onMoveItem(absIdx, absIdx + 1) }) else null,
                     onRemove = { onRemoveItem(absIdx) },
+                    onShare = { onShareTrack(entry.track) },
                 )
             }
         }
@@ -570,6 +1144,7 @@ private fun QueueTrackCard(
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
 ) {
     val palette = LocalSpotishitPalette.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -658,6 +1233,12 @@ private fun QueueTrackCard(
                 DropdownMenuItem(
                     text = { Text("Убрать из очереди", color = palette.textPrimary, fontSize = 13.sp) },
                     onClick = { menuOpen = false; onRemove() },
+                )
+            }
+            if (onShare != null) {
+                DropdownMenuItem(
+                    text = { Text("Поделиться ссылкой", color = palette.textPrimary, fontSize = 13.sp) },
+                    onClick = { menuOpen = false; onShare() },
                 )
             }
         }

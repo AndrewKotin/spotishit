@@ -3,7 +3,7 @@
 ; Distributed under the GNU Affero General Public License version 3 (AGPL-3.0).
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 
 #ifndef SourceDir

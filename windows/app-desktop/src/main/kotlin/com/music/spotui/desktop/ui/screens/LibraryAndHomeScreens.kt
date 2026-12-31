@@ -49,6 +49,8 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -923,6 +926,8 @@ fun TrackTable(
     contextTitle: String? = null,
     onOpenArtist: ((String) -> Unit)? = null,
     onRemoveFromPlaylist: ((Track) -> Unit)? = null,
+    onMoveUp: ((Int) -> Unit)? = null,
+    onMoveDown: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val currentTrackId by container.currentTrackId.collectAsState()
@@ -1145,6 +1150,14 @@ fun TrackTable(
                                 },
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text("Поделиться ссылкой", color = palette.textPrimary) },
+                            leadingIcon = { Icon(Icons.Default.Share, null, tint = palette.textPrimary) },
+                            onClick = {
+                                container.shareTrack(track)
+                                menuOpen = false
+                            },
+                        )
                         if (track.sourceType != TrackSourceType.LOCAL) {
                             if (track.id in downloadedIds) {
                                 DropdownMenuItem(
@@ -1185,6 +1198,26 @@ fun TrackTable(
                                 onClick = {
                                     container.scope.launch { container.libraryRepository.addTrackToPlaylist(pl.id, track.id) }
                                     container.showToast("Добавлено в «${pl.name}»")
+                                    menuOpen = false
+                                },
+                            )
+                        }
+                        if (onMoveUp != null && idx > 0) {
+                            DropdownMenuItem(
+                                text = { Text("Переместить вверх", color = palette.textPrimary) },
+                                leadingIcon = { Icon(Icons.Default.KeyboardArrowUp, null, tint = palette.textPrimary) },
+                                onClick = {
+                                    onMoveUp(idx)
+                                    menuOpen = false
+                                },
+                            )
+                        }
+                        if (onMoveDown != null && idx < tracks.lastIndex) {
+                            DropdownMenuItem(
+                                text = { Text("Переместить вниз", color = palette.textPrimary) },
+                                leadingIcon = { Icon(Icons.Default.KeyboardArrowDown, null, tint = palette.textPrimary) },
+                                onClick = {
+                                    onMoveDown(idx)
                                     menuOpen = false
                                 },
                             )

@@ -20,6 +20,7 @@ dependencies {
     implementation(libs.mp3spi)
     implementation(libs.vorbisspi)
     implementation(libs.jflac)
+    implementation(libs.onnxruntime)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

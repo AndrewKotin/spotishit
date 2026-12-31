@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -370,6 +371,17 @@ private fun TrayMiniPlayerCard(
                                 onClick = { container.toggleLike(track) },
                                 size = 26.dp,
                             )
+                            IconButton(
+                                onClick = { container.shareTrack(track) },
+                                modifier = Modifier.size(26.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Поделиться ссылкой",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     } else {
                         Row(

@@ -14,12 +14,18 @@ package com.music.spotui.desktop.state
 import com.metrolist.spotify.SpotifyArtistOverview
 import com.metrolist.spotify.models.SpotifyAlbum
 import com.metrolist.spotify.models.SpotifyArtist
+import com.metrolist.spotify.models.SpotifyEpisodeDetails
 import com.metrolist.spotify.models.SpotifyHomeFeed
 import com.metrolist.spotify.models.SpotifyPlaylist
 import com.metrolist.spotify.models.SpotifyUser
 import com.music.spotui.desktop.audio.decoder.AudioDecoderFactory
 import com.music.spotui.desktop.audio.decoder.FfmpegPcmSource
+import com.music.spotui.desktop.audio.karaoke.KaraokeState
+import com.music.spotui.desktop.audio.mixer.AudioEngineTelemetry
+import com.music.spotui.desktop.audio.mixer.AutomixPlanner
+import com.music.spotui.desktop.audio.mixer.AutomixTransitionPlan
 import com.music.spotui.desktop.audio.mixer.DualDeckAudioEngine
+import com.music.spotui.desktop.audio.mixer.JavaSoundAudioSink
 import com.music.spotui.desktop.data.cache.DiskSmartCache
 import com.music.spotui.desktop.data.db.SqliteLibraryRepository
 import com.music.spotui.desktop.data.local.LocalMusicScanner
@@ -39,15 +45,24 @@ import com.music.spotui.desktop.domain.model.TrackSourceType
 import com.music.spotui.desktop.domain.ports.ResolvedStream
 import com.music.spotui.desktop.domain.queue.QueueController
 import com.music.spotui.desktop.extensions.host.DesktopExtensionHost
+import com.music.spotui.desktop.lyrics.meaning.GeniusMeaningService
 import com.music.spotui.desktop.lyrics.resolver.DesktopLyricsResolver
 import com.music.spotui.desktop.platform.DesktopPlatform
 import com.music.spotui.desktop.platform.DesktopPlatformCallbacks
 import com.music.spotui.desktop.platform.MediaKeyAction
 import com.music.spotui.desktop.platform.NoOpDesktopPlatform
 import com.music.spotui.desktop.platform.windows.WindowsDesktopPlatform
+import com.music.spotui.desktop.streaming.BestPartService
+import com.music.spotui.desktop.streaming.LibriVoxBook
+import com.music.spotui.desktop.streaming.LibriVoxService
+import com.music.spotui.desktop.streaming.SponsorSegment
+import com.music.spotui.desktop.streaming.SponsorSkipService
 import com.music.spotui.desktop.streaming.SpotifyAuthState
 import com.music.spotui.desktop.streaming.SpotifyCatalogService
+import com.music.spotui.desktop.streaming.SpotifyCatalogService.Companion.bestUrl
+import com.music.spotui.desktop.streaming.SpotifyCatalogService.Companion.toDesktopTrack
 import com.music.spotui.desktop.streaming.SpotifySessionManager
+import com.music.spotui.desktop.streaming.TrackHeatmap
 import com.music.spotui.desktop.streaming.YouTubeStreamResolver
 import com.music.spotui.desktop.streaming.scrobble.DesktopScrobbler
 import com.music.spotui.desktop.ui.components.DesktopArtworkLoader
@@ -81,6 +96,7 @@ class AppContainer(
 ) : Closeable {
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val networkMonitor = NetworkMonitor(scope)
     private val sessionJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val playbackSessionFile = File(appDataDir, "playback-session.json")
 
@@ -126,6 +142,60 @@ class AppContainer(
         appDataDir = appDataDir,
         scope = scope,
     )
+    val geniusMeaning = GeniusMeaningService(File(appDataDir, "cache/genius"))
+    val bestPartService = BestPartService(File(appDataDir, "cache/best-part-heat.json"))
+    val sponsorSkip = SponsorSkipService(File(appDataDir, "cache/sponsor-segments.json"))
+    val libriVox = LibriVoxService()
+
+    private val podcastProgressFile = File(appDataDir, "podcast-progress.json")
+    private val podcastProgress = ConcurrentHashMap<String, Long>()
+    private var activeSponsorSegments: List<SponsorSegment> = emptyList()
+    private var activeSponsorEpisodeId: String? = null
+    private val skippedSponsorKeys = ConcurrentHashMap.newKeySet<String>()
+
+    val lanServer = LanCompanionServer(
+        stateProvider = {
+            val snap = audioEngine.snapshot.value
+            val q = queueController.state.value
+            val upcoming = if (q.currentIndex in q.items.indices && q.currentIndex + 1 < q.items.size) {
+                q.items.subList(q.currentIndex + 1, minOf(q.items.size, q.currentIndex + 9))
+                    .map { LanQueueItem(it.track.title, it.track.displayArtist) }
+            } else emptyList()
+            LanPlaybackState(
+                title = snap.currentTrack?.title ?: "Spotishit",
+                artist = snap.currentTrack?.displayArtist.orEmpty(),
+                album = snap.currentTrack?.displayAlbum.orEmpty(),
+                artworkUrl = snap.currentTrack?.artworkUrl.orEmpty(),
+                isPlaying = snap.isPlaying,
+                positionMs = snap.positionMs,
+                durationMs = snap.durationMs,
+                volume = snap.volume,
+                queue = upcoming,
+            )
+        },
+        onPlayPause = { togglePlayPause() },
+        onNext = { skipNext() },
+        onPrevious = { skipPrevious() },
+        onSeekMs = { seekToMs(it) },
+        onSetVolume = { v -> updateAudioConfig { it.copy(masterVolume = v) } },
+    )
+
+    val sleepTimer = SleepTimerManager(
+        scope = scope,
+        onFadeMultiplier = { audioEngine.setFadeMultiplier(it) },
+        onTriggerPause = { audioEngine.setPlaying(false) },
+        onToast = { showToast(it) },
+    )
+
+    private val _spotifyNewReleases = MutableStateFlow<List<SpotifyAlbum>>(emptyList())
+    val spotifyNewReleases: StateFlow<List<SpotifyAlbum>> = _spotifyNewReleases.asStateFlow()
+
+    private val _newReleasesLoading = MutableStateFlow(false)
+    val newReleasesLoading: StateFlow<Boolean> = _newReleasesLoading.asStateFlow()
+
+    private val _currentTrackHeatmap = MutableStateFlow<TrackHeatmap?>(null)
+    val currentTrackHeatmap: StateFlow<TrackHeatmap?> = _currentTrackHeatmap.asStateFlow()
+    private var heatmapJob: Job? = null
 
     val downloadManager = DownloadManager(
         downloadsDir = File(appDataDir, "downloads"),
@@ -154,6 +224,11 @@ class AppContainer(
     private val _currentArtistOverview = MutableStateFlow<SpotifyArtistOverview?>(null)
     val currentArtistOverview: StateFlow<SpotifyArtistOverview?> = _currentArtistOverview.asStateFlow()
     private var artistOverviewJob: Job? = null
+
+    private val albumDetailsCache = ConcurrentHashMap<String, SpotifyAlbum>()
+    private val _currentAlbumDetails = MutableStateFlow<SpotifyAlbum?>(null)
+    val currentAlbumDetails: StateFlow<SpotifyAlbum?> = _currentAlbumDetails.asStateFlow()
+    private var albumDetailsJob: Job? = null
 
     private val _spotifyPlaylists = MutableStateFlow<List<SpotifyPlaylist>>(emptyList())
     val spotifyPlaylists: StateFlow<List<SpotifyPlaylist>> = _spotifyPlaylists.asStateFlow()
@@ -221,6 +296,7 @@ class AppContainer(
     }
 
     val playbackSnapshot: StateFlow<PlaybackSnapshot> = audioEngine.snapshot
+    val audioTelemetry: StateFlow<AudioEngineTelemetry> = audioEngine.telemetry
     val spectrumBars: StateFlow<FloatArray> = audioEngine.spectrumBars
     val queueState: StateFlow<QueueState> = queueController.state
 
@@ -259,6 +335,7 @@ class AppContainer(
 
     init {
         DesktopArtworkLoader.diskCacheDir = File(appDataDir, "cache/artwork").apply { mkdirs() }
+        audioEngine.karaoke.setModelDir(File(appDataDir, "karaoke"))
         audioEngine.updateConfig(settingsRepository.settings.value.audio)
         audioEngine.listener = object : DualDeckAudioEngine.Listener {
             override fun onStandbyNeeded(currentTrack: Track) {
@@ -266,6 +343,11 @@ class AppContainer(
             }
 
             override fun onTrackTransitioned(newTrack: Track, promotedFromStandby: Boolean) {
+                if (sleepTimer.consumeEndOfTrackIfArmed()) {
+                    audioEngine.setPlaying(false)
+                    showToast("Таймер сна: трек завершён, воспроизведение остановлено")
+                    return
+                }
                 if (promotedFromStandby) {
                     queueController.advanceNext(manualSkip = false)
                 }
@@ -274,6 +356,11 @@ class AppContainer(
             }
 
             override fun onTrackEnded(track: Track) {
+                if (sleepTimer.consumeEndOfTrackIfArmed()) {
+                    audioEngine.setPlaying(false)
+                    showToast("Таймер сна: трек завершён, воспроизведение остановлено")
+                    return
+                }
                 scope.launch {
                     val next = queueController.advanceNext(manualSkip = false)
                     if (next != null) startTrack(next)
@@ -315,23 +402,42 @@ class AppContainer(
         scope.launch(Dispatchers.IO) { DesktopArtworkLoader.pruneDiskCache() }
 
         // Restore previous queue & playback position quietly
+        loadPodcastProgress()
         restorePlaybackSession()
 
         // Load initial local listening stats
         refreshListeningStats(0L)
 
-        // Periodically checkpoint playback position & feed scrobbler / play stats
+        // Periodically checkpoint playback position, podcast resume, SponsorSkip & scrobbler
         scope.launch {
             var tick = 0
             while (isActive) {
-                delay(2_000L)
+                delay(1_000L)
                 val snap = audioEngine.snapshot.value
                 val track = snap.currentTrack
                 if (snap.isPlaying && track != null) {
-                    lastScrobblePlaying = true
-                    scrobbler.onPlaybackSample(track, snap.positionMs, snap.durationMs)
-                    if (++tick % 5 == 0) {
-                        persistPlaybackSessionSync()
+                    val pos = snap.positionMs
+                    // Auto-skip SponsorBlock segments in podcast episodes
+                    if (track.id.startsWith("episode:") && settingsRepository.settings.value.sponsorSkipEnabled) {
+                        val epId = track.id.removePrefix("episode:")
+                        if (activeSponsorEpisodeId == epId && activeSponsorSegments.isNotEmpty()) {
+                            val seg = activeSponsorSegments.firstOrNull { pos in it.startMs..(it.endMs - 1_000L) }
+                            if (seg != null && skippedSponsorKeys.add("$epId:${seg.startMs}")) {
+                                seekToMs(seg.endMs)
+                                showToast("Пропущена интеграция (${seg.category})")
+                            }
+                        }
+                        if (tick % 4 == 0 && pos > 2_000L) {
+                            podcastProgress[epId] = pos
+                            savePodcastProgressAsync()
+                        }
+                    }
+                    if (++tick % 2 == 0) {
+                        lastScrobblePlaying = true
+                        scrobbler.onPlaybackSample(track, snap.positionMs, snap.durationMs)
+                        if (tick % 10 == 0) {
+                            persistPlaybackSessionSync()
+                        }
                     }
                 } else if (lastScrobblePlaying) {
                     lastScrobblePlaying = false
@@ -358,6 +464,11 @@ class AppContainer(
                 smartCache.updateLimitMb(settings.cacheLimitMb)
                 platform.setGlobalMediaKeysEnabled(settings.globalMediaKeysEnabled)
                 platform.setSmtcEnabled(settings.smtcEnabled)
+                if (settings.lanRemoteEnabled) {
+                    lanServer.start(settings.lanRemotePort)
+                } else {
+                    lanServer.stop()
+                }
             }
         }
 
@@ -566,9 +677,184 @@ class AppContainer(
         likedNextOffset = 0
         _spotifyAlbums.value = emptyList()
         _spotifyArtists.value = emptyList()
+        _spotifyNewReleases.value = emptyList()
         spotifyCatalog.clearCaches()
         runCatching { spotifySnapshotFile.delete() }
         showToast("Вы вышли из Spotify")
+    }
+
+    suspend fun switchSpotifyAccount(accountId: String): Result<SpotifyUser> {
+        val res = spotifySession.switchAccount(accountId)
+        res.onSuccess { user ->
+            spotifyCatalog.clearCaches()
+            _spotifyHomeFeed.value = null
+            _spotifyNewReleases.value = emptyList()
+            showToast("Переключён аккаунт Spotify: ${user.displayName?.ifBlank { user.id } ?: user.id}")
+            refreshSpotifyLibrary()
+        }.onFailure { err ->
+            showToast("Не удалось переключить аккаунт: ${err.message}")
+        }
+        return res
+    }
+
+    suspend fun removeSpotifyAccount(accountId: String) {
+        spotifySession.removeAccount(accountId)
+        spotifyCatalog.clearCaches()
+        if (spotifySession.isSignedIn) {
+            refreshSpotifyLibrary()
+        } else {
+            _spotifyHomeFeed.value = null
+            _spotifyPlaylists.value = emptyList()
+            _spotifyLikedTracks.value = emptyList()
+            _spotifyAlbums.value = emptyList()
+            _spotifyArtists.value = emptyList()
+            _spotifyNewReleases.value = emptyList()
+        }
+        showToast("Аккаунт удалён из списка")
+    }
+
+    fun refreshNewReleases(force: Boolean = false) {
+        if (!spotifySession.isSignedIn) return
+        scope.launch {
+            _newReleasesLoading.value = true
+            try {
+                spotifyCatalog.getNewReleases(limit = 50, forceRefresh = force)
+                    .onSuccess { _spotifyNewReleases.value = it }
+                    .onFailure { showToast("Новые релизы: ${it.message}") }
+            } finally {
+                _newReleasesLoading.value = false
+            }
+        }
+    }
+
+    fun jumpToBestPart() {
+        val heat = _currentTrackHeatmap.value ?: return
+        seekToMs(heat.peakStartMs)
+        showToast("Переход к лучшему моменту трека")
+    }
+
+    fun getSavedEpisodeProgressMs(episodeId: String): Long = podcastProgress[episodeId] ?: 0L
+
+    fun playPodcastEpisode(episode: SpotifyEpisodeDetails) {
+        scope.launch {
+            showToast("Загрузка эпизода «${episode.name}»…")
+            val audioUrl = spotifyCatalog.getEpisodeAudioUrl(episode.id).getOrNull()
+            if (audioUrl.isNullOrBlank()) {
+                showToast("Не найден прямой аудиопоток для этого эпизода")
+                return@launch
+            }
+            val cover = episode.images.bestUrl() ?: episode.showImages.bestUrl()
+            val track = Track(
+                id = "episode:${episode.id}",
+                title = episode.name.ifBlank { "Эпизод" },
+                artist = episode.showName.ifBlank { "Подкаст" },
+                album = episode.showName,
+                durationMs = episode.durationMs.coerceAtLeast(0L),
+                sourceUri = audioUrl,
+                sourceType = TrackSourceType.STREAM,
+                artworkUrl = cover,
+                releaseDate = episode.releaseDate.takeIf { it.isNotBlank() },
+                providerId = "podcast",
+                providerLabel = "Подкаст",
+            )
+            val resumeMs = maxOf(getSavedEpisodeProgressMs(episode.id), episode.playedPositionMs)
+                .takeIf { it > 3_000L && (episode.durationMs <= 0L || it < episode.durationMs - 10_000L) } ?: 0L
+            queueController.setQueue(listOf(track), 0)
+            _currentContextTitle.value = episode.showName.ifBlank { "Подкаст" }
+            activeSponsorEpisodeId = episode.id
+            activeSponsorSegments = emptyList()
+            skippedSponsorKeys.clear()
+            launchStartTrack(track, seekOnStartMs = resumeMs)
+            if (settingsRepository.settings.value.sponsorSkipEnabled) {
+                scope.launch(Dispatchers.IO) {
+                    val segs = sponsorSkip.getSegments(episode.id)
+                    if (activeSponsorEpisodeId == episode.id) activeSponsorSegments = segs
+                }
+            }
+        }
+    }
+
+    fun playLibriVoxBook(book: LibriVoxBook, startChapterIndex: Int = 0) {
+        if (book.chapters.isEmpty()) {
+            showToast("У книги «${book.title}» нет доступных глав")
+            return
+        }
+        val tracks = book.chapters.map { ch ->
+            Track(
+                id = "librivox:${book.id}:${ch.number}",
+                title = ch.title.ifBlank { "Глава ${ch.number}" },
+                artist = book.authorLine,
+                album = book.title,
+                durationMs = ch.durationMs.coerceAtLeast(0L),
+                sourceUri = ch.url,
+                sourceType = TrackSourceType.STREAM,
+                artworkUrl = book.coverUrl.takeIf { it.isNotBlank() },
+                trackNumber = ch.number,
+                providerId = "librivox",
+                providerLabel = "LibriVox",
+            )
+        }
+        playFromList(tracks, startChapterIndex.coerceIn(0, tracks.lastIndex), contextTitle = book.title)
+    }
+
+    fun openMusicVideoForTrack(track: Track) {
+        scope.launch {
+            showToast("Поиск клипа для «${track.title}»…")
+            val videoId = youtubeResolver.resolveMusicVideoId(track)
+            if (videoId.isNullOrBlank()) {
+                showToast("Не удалось найти клип на YouTube")
+                return@launch
+            }
+            val sec = (audioEngine.snapshot.value.positionMs / 1000L).coerceAtLeast(0L)
+            val url = "https://www.youtube.com/watch?v=$videoId&t=${sec}s"
+            audioEngine.setPlaying(false)
+            val browser = SpotifyBrowserLoginHelper.findSupportedBrowser()
+            val opened = if (browser != null) {
+                runCatching {
+                    ProcessBuilder(browser.absolutePath, "--app=$url", "--window-size=1024,620").start()
+                }.isSuccess
+            } else false
+            if (!opened) {
+                runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(url)) }
+            }
+        }
+    }
+
+    suspend fun generateVibePlaylist(
+        seedQuery: String,
+        targetCount: Int = 20,
+    ): Result<List<Track>> = runCatching {
+        val searchRes = spotifyCatalog.search(seedQuery, limit = 15).getOrThrow()
+        val baseTracks = searchRes.tracks?.items.orEmpty()
+            .filter { it.id.isNotBlank() }
+            .map { it.toDesktopTrack() }
+        val pool = LinkedHashMap<String, Track>()
+        baseTracks.forEach { pool[it.id] = it }
+        val seeds = baseTracks.mapNotNull { it.spotifyTrackId }.take(2)
+        for (sid in seeds) {
+            spotifyCatalog.getRecommendedTracks(sid).getOrNull()?.forEach { pool.putIfAbsent(it.id, it) }
+            if (pool.size < targetCount) {
+                spotifyCatalog.getTrackRadio(sid, limit = 25).getOrNull()?.forEach { pool.putIfAbsent(it.id, it) }
+            }
+        }
+        pool.values.toList().shuffled().take(targetCount.coerceIn(5, 40))
+    }
+
+    private fun loadPodcastProgress() {
+        if (!podcastProgressFile.isFile) return
+        runCatching {
+            val loaded = sessionJson.decodeFromString<Map<String, Long>>(podcastProgressFile.readText(Charsets.UTF_8))
+            podcastProgress.putAll(loaded)
+        }
+    }
+
+    private fun savePodcastProgressAsync() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                podcastProgressFile.parentFile?.mkdirs()
+                podcastProgressFile.writeText(sessionJson.encodeToString(podcastProgress.toMap()), Charsets.UTF_8)
+            }
+        }
     }
 
     fun selectHomeFacet(facet: String) {
@@ -711,6 +997,55 @@ class AppContainer(
         return res
     }
 
+    suspend fun editSpotifyPlaylist(playlistId: String, name: String, description: String): Result<Unit> {
+        val res = spotifyCatalog.editPlaylistDetails(playlistId, name, description)
+        res.onSuccess {
+            showToast("Плейлист «$name» обновлён")
+            spotifyCatalog.getMyPlaylists().onSuccess { _spotifyPlaylists.value = it }
+        }.onFailure { showToast("Ошибка сохранения плейлиста: ${it.message}") }
+        return res
+    }
+
+    suspend fun updateSpotifyPlaylistCover(playlistId: String, imageFile: File): Result<Unit> {
+        val jpegBytes = runCatching { encodePlaylistCoverJpeg(imageFile) }
+            .getOrElse { return Result.failure(it) }
+        val res = spotifyCatalog.setPlaylistCover(playlistId, jpegBytes)
+        res.onSuccess {
+            showToast("Обложка плейлиста обновлена")
+            spotifyCatalog.getMyPlaylists().onSuccess { _spotifyPlaylists.value = it }
+        }.onFailure { showToast("Ошибка загрузки обложки: ${it.message}") }
+        return res
+    }
+
+    suspend fun reorderSpotifyPlaylistTrack(playlistId: String, itemUid: String, beforeUid: String?): Result<Unit> {
+        val res = spotifyCatalog.movePlaylistItem(playlistId, itemUid, beforeUid)
+        res.onFailure { showToast("Не удалось переместить трек: ${it.message}") }
+        return res
+    }
+
+    suspend fun addTracksToSpotifyPlaylist(playlistId: String, spotifyTrackIds: List<String>): Result<Unit> {
+        val res = spotifyCatalog.addTracksToSpotifyPlaylist(playlistId, spotifyTrackIds)
+        res.onSuccess { showToast("Добавлено треков: ${spotifyTrackIds.size}") }
+            .onFailure { showToast("Ошибка добавления треков: ${it.message}") }
+        return res
+    }
+
+    private fun encodePlaylistCoverJpeg(source: File): ByteArray {
+        val img = javax.imageio.ImageIO.read(source) ?: error("Не удалось прочитать изображение")
+        val side = minOf(img.width, img.height)
+        val sx = (img.width - side) / 2
+        val sy = (img.height - side) / 2
+        val targetSize = minOf(side, 640)
+        val out = java.awt.image.BufferedImage(targetSize, targetSize, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val g = out.createGraphics()
+        g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+        g.drawImage(img, 0, 0, targetSize, targetSize, sx, sy, sx + side, sy + side, null)
+        g.dispose()
+        val baos = java.io.ByteArrayOutputStream()
+        javax.imageio.ImageIO.write(out, "jpg", baos)
+        return baos.toByteArray()
+    }
+
     suspend fun deleteSpotifyPlaylist(playlistId: String): Result<Unit> {
         val res = spotifyCatalog.deleteOrUnfollowSpotifyPlaylist(playlistId)
         res.onSuccess {
@@ -778,6 +1113,47 @@ class AppContainer(
                     else showToast("Радио не найдено для '${track.title}'")
                 }
                 .onFailure { showToast("Ошибка радио: ${it.message}") }
+        }
+    }
+
+    fun shareTrack(track: Track) {
+        val link = ShareLinkBuilder.forTrack(track)
+        if (ShareLinkBuilder.copyToClipboard(link.url)) {
+            val msg = if (link.isDirect) {
+                "Ссылка на трек скопирована: «${track.title}»"
+            } else {
+                "Ссылка для поиска трека скопирована: «${track.title}»"
+            }
+            showToast(msg)
+        } else {
+            showToast("Не удалось скопировать ссылку")
+        }
+    }
+
+    fun shareAlbum(albumId: String, title: String) {
+        if (albumId.isBlank()) return
+        if (ShareLinkBuilder.copyToClipboard(ShareLinkBuilder.forAlbum(albumId))) {
+            showToast("Ссылка на альбом скопирована: «$title»")
+        } else {
+            showToast("Не удалось скопировать ссылку")
+        }
+    }
+
+    fun shareArtist(artistId: String, name: String) {
+        if (artistId.isBlank()) return
+        if (ShareLinkBuilder.copyToClipboard(ShareLinkBuilder.forArtist(artistId))) {
+            showToast("Ссылка на исполнителя скопирована: $name")
+        } else {
+            showToast("Не удалось скопировать ссылку")
+        }
+    }
+
+    fun sharePlaylist(playlistId: String, name: String) {
+        if (playlistId.isBlank()) return
+        if (ShareLinkBuilder.copyToClipboard(ShareLinkBuilder.forPlaylist(playlistId))) {
+            showToast("Ссылка на плейлист скопирована: «$name»")
+        } else {
+            showToast("Не удалось скопировать ссылку")
         }
     }
 
@@ -990,12 +1366,34 @@ class AppContainer(
     }
 
     private fun prepareNextTrackStandby() {
+        val outgoing = audioEngine.snapshot.value.currentTrack
         val next = queueController.peekNext(manualSkip = false) ?: return
         standbyJob?.cancel()
         standbyJob = scope.launch {
+            val plan = if (settingsRepository.settings.value.audio.automixEnabled && outgoing != null) {
+                computeAutomixPlan(outgoing, next)
+            } else null
             val (deck, _) = buildDeck(next)
-            if (deck != null) audioEngine.loadStandby(deck)
+            if (deck != null) {
+                audioEngine.loadStandby(if (plan != null) deck.copy(automixPlan = plan) else deck)
+            }
         }
+    }
+
+    private suspend fun computeAutomixPlan(outgoing: Track, incoming: Track): AutomixTransitionPlan {
+        val outAnalysis = outgoing.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { sid ->
+            kotlinx.coroutines.withTimeoutOrNull(2_500L) { spotifyCatalog.getAudioAnalysis(sid).getOrNull() }
+        }
+        val inAnalysis = incoming.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { sid ->
+            kotlinx.coroutines.withTimeoutOrNull(2_500L) { spotifyCatalog.getAudioAnalysis(sid).getOrNull() }
+        }
+        return AutomixPlanner.planTransition(
+            outgoingDurationMs = outgoing.durationMs,
+            outgoingBpm = outAnalysis?.track?.tempo,
+            incomingBpm = inAnalysis?.track?.tempo,
+            outgoingFadeOutSec = outAnalysis?.track?.startOfFadeOut,
+            incomingFadeInSec = inAnalysis?.track?.endOfFadeIn,
+        )
     }
 
     private suspend fun resolveStreamChain(track: Track, quality: AudioQualityTier): ResolvedStream? {
@@ -1012,6 +1410,39 @@ class AppContainer(
         }
     }
 
+    val karaokeState: StateFlow<KaraokeState>
+        get() = audioEngine.karaoke.state
+
+    fun toggleKaraoke() {
+        if (audioEngine.snapshot.value.currentTrack == null) {
+            showToast("Сначала включите трек")
+            return
+        }
+        audioEngine.karaoke.toggle()
+    }
+
+    fun setKaraokeVocalLevel(level: Float) {
+        audioEngine.karaoke.setVocalLevel(level)
+    }
+
+    fun prefetchKaraokeModel() {
+        audioEngine.karaoke.prefetchModel { result ->
+            result.onSuccess {
+                showToast("Модель AI-караоке (UVR-MDX-NET) загружена")
+            }.onFailure { err ->
+                showToast("Не удалось загрузить модель: ${err.message}")
+            }
+        }
+    }
+
+    fun deleteKaraokeModel() {
+        audioEngine.karaoke.deleteModel()
+        showToast("Модель AI-караоке удалена")
+    }
+
+    fun listAudioOutputDevices(): List<String> =
+        JavaSoundAudioSink.listOutputDevices(settingsRepository.settings.value.audio.outputSampleRateHz)
+
     private suspend fun buildDeck(track: Track): Pair<DualDeckAudioEngine.Deck?, String?> {
         val trackLufs = libraryRepository.getMeasuredLoudness(track.id)
         val albumLufs = libraryRepository.getAlbumLoudness(track.album)
@@ -1023,7 +1454,8 @@ class AppContainer(
                 decoderFactory.open(offlineFile.toURI().toString(), fallbackDurationMs = track.durationMs)
             }.getOrNull()
             if (src != null) {
-                return DualDeckAudioEngine.Deck(track, src, "Офлайн · Загружено", trackLufs, albumLufs) to null
+                val opener = { decoderFactory.open(offlineFile.toURI().toString(), fallbackDurationMs = track.durationMs) }
+                return DualDeckAudioEngine.Deck(track, src, "Офлайн · Загружено", trackLufs, albumLufs, openKaraokeSource = opener) to null
             }
         }
 
@@ -1033,7 +1465,8 @@ class AppContainer(
                 decoderFactory.open(cachedFile.toURI().toString(), fallbackDurationMs = track.durationMs)
             }.getOrNull()
             if (src != null) {
-                return DualDeckAudioEngine.Deck(track, src, "Умный кэш", trackLufs, albumLufs) to null
+                val opener = { decoderFactory.open(cachedFile.toURI().toString(), fallbackDurationMs = track.durationMs) }
+                return DualDeckAudioEngine.Deck(track, src, "Умный кэш", trackLufs, albumLufs, openKaraokeSource = opener) to null
             }
         }
 
@@ -1043,9 +1476,33 @@ class AppContainer(
                 decoderFactory.open(track.sourceUri, fallbackDurationMs = track.durationMs)
             }
             result.getOrNull()?.let { src ->
-                return DualDeckAudioEngine.Deck(track, src, "Локальный · ${track.codec.ifBlank { "Аудио" }}", trackLufs, albumLufs) to null
+                val opener = { decoderFactory.open(track.sourceUri, fallbackDurationMs = track.durationMs) }
+                return DualDeckAudioEngine.Deck(track, src, "Локальный · ${track.codec.ifBlank { "Аудио" }}", trackLufs, albumLufs, openKaraokeSource = opener) to null
             }
             return null to "Ошибка декодирования файла: ${result.exceptionOrNull()?.message}"
+        }
+
+        // Offline mode guard: never initiate network calls for uncached streaming tracks
+        if (settingsRepository.settings.value.offlineMode) {
+            return null to "Офлайн-режим: трек «${track.title}» не сохранён в кэше или загрузках"
+        }
+
+        // 2.5 Direct HTTP/HTTPS media URLs (Podcasts, LibriVox audiobooks)
+        if (track.sourceType == TrackSourceType.STREAM &&
+            (track.sourceUri.startsWith("https://", true) || track.sourceUri.startsWith("http://", true))
+        ) {
+            val result = runCatching {
+                decoderFactory.open(track.sourceUri, fallbackDurationMs = track.durationMs)
+            }
+            result.getOrNull()?.let { src ->
+                val opener = {
+                    smartCache.getCachedFile(track.id)?.let {
+                        decoderFactory.open(it.toURI().toString(), fallbackDurationMs = track.durationMs)
+                    } ?: decoderFactory.open(track.sourceUri, fallbackDurationMs = track.durationMs)
+                }
+                return DualDeckAudioEngine.Deck(track, src, track.providerLabel ?: "Аудиопоток", trackLufs, albumLufs, openKaraokeSource = opener) to null
+            }
+            return null to "Ошибка открытия потока: ${result.exceptionOrNull()?.message}"
         }
 
         // 3. Orpheon JS extension -> built-in YouTube Music resolver
@@ -1061,7 +1518,12 @@ class AppContainer(
             src.getOrNull()?.let { opened ->
                 val detail = (opened as? FfmpegPcmSource)?.recentStderr
                 if (!detail.isNullOrBlank()) System.err.println("[FFmpeg] $detail")
-                return DualDeckAudioEngine.Deck(track, opened, resolved.providerLabel, trackLufs, albumLufs) to null
+                val opener = {
+                    smartCache.getCachedFile(track.id)?.let {
+                        decoderFactory.open(it.toURI().toString(), fallbackDurationMs = track.durationMs)
+                    } ?: decoderFactory.open(resolved.uri, resolved.headers, fallbackDurationMs = track.durationMs)
+                }
+                return DualDeckAudioEngine.Deck(track, opened, resolved.providerLabel, trackLufs, albumLufs, openKaraokeSource = opener) to null
             }
             return null to "Ошибка декодера потока (проверьте FFmpeg): ${src.exceptionOrNull()?.message}"
         }
@@ -1077,8 +1539,23 @@ class AppContainer(
         }
         extensionHost.notifyTrackChanged(track)
         if (reloadLyrics) loadLyricsFor(track)
+        loadAlbumDetailsFor(track)
         loadArtistOverviewFor(track)
+        loadHeatmapFor(track)
         scheduleSpeculativeNextPrefetch()
+    }
+
+    private fun loadHeatmapFor(track: Track) {
+        heatmapJob?.cancel()
+        _currentTrackHeatmap.value = null
+        if (track.sourceType == TrackSourceType.LOCAL) return
+        heatmapJob = scope.launch(Dispatchers.IO) {
+            val videoId = youtubeResolver.peekVideoId(track.id) ?: youtubeResolver.resolveVideoId(track) ?: return@launch
+            val heat = bestPartService.getHeatmap(videoId)
+            if (audioEngine.snapshot.value.currentTrack?.id == track.id) {
+                _currentTrackHeatmap.value = heat
+            }
+        }
     }
 
     /**
@@ -1110,6 +1587,40 @@ class AppContainer(
         }
     }
 
+    private fun loadAlbumDetailsFor(track: Track, fallbackAlbumId: String? = null) {
+        albumDetailsJob?.cancel()
+        val albumId = track.spotifyAlbumId?.takeIf { it.isNotBlank() }
+            ?: fallbackAlbumId?.takeIf { it.isNotBlank() }
+        if (albumId == null) {
+            _currentAlbumDetails.value = null
+            return
+        }
+        val cached = albumDetailsCache[albumId] ?: spotifyCatalog.peekAlbumDetails(albumId)?.first
+        if (cached != null) {
+            albumDetailsCache[albumId] = cached
+            _currentAlbumDetails.value = cached
+            return
+        }
+        _currentAlbumDetails.value = null
+        albumDetailsJob = scope.launch {
+            spotifyCatalog.getAlbumDetails(albumId).onSuccess { (album, _) ->
+                albumDetailsCache[albumId] = album
+                val active = audioEngine.snapshot.value.currentTrack
+                if (active?.id == track.id || active?.spotifyAlbumId == albumId) {
+                    _currentAlbumDetails.value = album
+                }
+            }
+        }
+    }
+
+    private fun tryBackfillAlbumFromArtist(track: Track, overview: SpotifyArtistOverview) {
+        if (!track.spotifyAlbumId.isNullOrBlank() || _currentAlbumDetails.value != null || track.album.isBlank()) return
+        val matched = overview.popularReleases.firstOrNull {
+            it.name.equals(track.album, ignoreCase = true)
+        } ?: return
+        loadAlbumDetailsFor(track, fallbackAlbumId = matched.id)
+    }
+
     private fun loadArtistOverviewFor(track: Track) {
         artistOverviewJob?.cancel()
         val artistId = track.spotifyArtistId?.takeIf { it.isNotBlank() }
@@ -1119,14 +1630,17 @@ class AppContainer(
         }
         artistOverviewCache[artistId]?.let { cached ->
             _currentArtistOverview.value = cached
+            tryBackfillAlbumFromArtist(track, cached)
             return
         }
         _currentArtistOverview.value = null
         artistOverviewJob = scope.launch {
             spotifyCatalog.getArtistOverview(artistId).onSuccess { overview ->
                 artistOverviewCache[artistId] = overview
-                if (audioEngine.snapshot.value.currentTrack?.spotifyArtistId == artistId) {
+                val active = audioEngine.snapshot.value.currentTrack
+                if (active?.spotifyArtistId == artistId) {
                     _currentArtistOverview.value = overview
+                    tryBackfillAlbumFromArtist(active, overview)
                 }
             }
         }
@@ -1154,6 +1668,7 @@ class AppContainer(
             pendingResumePositionMs = saved.positionMs.coerceAtLeast(0L)
             audioEngine.setRestoredPreview(active, pendingResumePositionMs)
             loadLyricsFor(active)
+            loadAlbumDetailsFor(active)
             loadArtistOverviewFor(active)
         }.onFailure {
             System.err.println("[Session] Failed to restore playback session: ${it.message}")
@@ -1176,6 +1691,8 @@ class AppContainer(
     }
 
     override fun close() {
+        sleepTimer.cancel(silent = true)
+        runCatching { lanServer.stop() }
         persistPlaybackSessionSync()
         runCatching { scrobbler.close() }
         runCatching { platform.clearNowPlayingToast() }

@@ -161,6 +161,41 @@ fun SpotifyAuthDialog(
                             },
                         )
                     }
+
+                    val otherAccounts = authState.savedAccounts.filterNot { it.id == user.id }
+                    if (otherAccounts.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text("Другие сохранённые аккаунты", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textSecondary)
+                            otherAccounts.forEach { acc ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.surface)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    ArtworkThumbnail(artworkUrl = acc.avatarUrl, size = 32.dp, shape = CircleShape)
+                                    Text(acc.displayName.ifBlank { acc.id }, color = palette.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                    SpotifyPrimaryPillButton(
+                                        text = "Войти",
+                                        enabled = !authState.isConnecting,
+                                        onClick = {
+                                            container.scope.launch {
+                                                if (container.switchSpotifyAccount(acc.id).isSuccess) onDismiss()
+                                            }
+                                        },
+                                    )
+                                    SpotifyOutlinedPillButton(
+                                        text = "×",
+                                        textColor = palette.highlight,
+                                        onClick = { container.scope.launch { container.removeSpotifyAccount(acc.id) } },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Text(
                         text = if (authState.hasAnonymousCatalog) {
@@ -171,6 +206,35 @@ fun SpotifyAuthDialog(
                         fontSize = 13.sp,
                         color = palette.textSecondary,
                     )
+
+                    if (authState.savedAccounts.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text("Сохранённые аккаунты (вход в 1 клик)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                            authState.savedAccounts.forEach { acc ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.surface)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    ArtworkThumbnail(artworkUrl = acc.avatarUrl, size = 32.dp, shape = CircleShape)
+                                    Text(acc.displayName.ifBlank { acc.id }, color = palette.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                    SpotifyPrimaryPillButton(
+                                        text = "Переключить",
+                                        enabled = !authState.isConnecting,
+                                        onClick = {
+                                            container.scope.launch {
+                                                if (container.switchSpotifyAccount(acc.id).isSuccess) onDismiss()
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     if (browserLoginAvailable) {
                         Column(

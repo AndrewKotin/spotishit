@@ -32,9 +32,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
@@ -90,7 +92,8 @@ fun SpotifyPlaylistDetailScreen(
     var data by remember(playlistId) { mutableStateOf(container.spotifyCatalog.peekPlaylistDetails(playlistId)) }
     var loading by remember(playlistId) { mutableStateOf(data == null) }
     var error by remember(playlistId) { mutableStateOf<String?>(null) }
-    var showRenameDialog by remember { mutableStateOf(false) }
+    var showEditDialog by remember { mutableStateOf(false) }
+    var showAddTracksDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(playlistId) {
         if (data == null) loading = true
@@ -179,9 +182,15 @@ fun SpotifyPlaylistDetailScreen(
                     ) {
                         Icon(Icons.Default.Download, contentDescription = "Скачать всё", tint = palette.textSecondary, modifier = Modifier.size(26.dp))
                     }
+                    IconButton(onClick = { container.sharePlaylist(playlistId, pl.name) }) {
+                        Icon(Icons.Default.Share, contentDescription = "Поделиться ссылкой", tint = palette.textSecondary, modifier = Modifier.size(22.dp))
+                    }
                     if (authState.isSignedIn) {
-                        IconButton(onClick = { showRenameDialog = true }) {
-                            Icon(Icons.Default.Edit, contentDescription = "Переименовать", tint = palette.textSecondary, modifier = Modifier.size(22.dp))
+                        IconButton(onClick = { showAddTracksDialog = true }) {
+                            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Добавить треки", tint = palette.textSecondary, modifier = Modifier.size(24.dp))
+                        }
+                        IconButton(onClick = { showEditDialog = true }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Редактировать", tint = palette.textSecondary, modifier = Modifier.size(22.dp))
                         }
                         IconButton(onClick = {
                             container.scope.launch {
@@ -212,37 +221,63 @@ fun SpotifyPlaylistDetailScreen(
                             }
                         }
                     } else null,
+                    onMoveUp = if (authState.isSignedIn && itemUids.isNotEmpty()) { idx ->
+                        val curTrack = tracks.getOrNull(idx) ?: return@TrackTable
+                        val prevTrack = tracks.getOrNull(idx - 1) ?: return@TrackTable
+                        val curUid = itemUids[curTrack.id] ?: return@TrackTable
+                        val beforeUid = itemUids[prevTrack.id] ?: return@TrackTable
+                        container.scope.launch {
+                            if (container.reorderSpotifyPlaylistTrack(playlistId, curUid, beforeUid).isSuccess) {
+                                val reordered = tracks.toMutableList().apply { add(idx - 1, removeAt(idx)) }
+                                data = details.copy(tracks = reordered)
+                            }
+                        }
+                    } else null,
+                    onMoveDown = if (authState.isSignedIn && itemUids.isNotEmpty()) { idx ->
+                        val curTrack = tracks.getOrNull(idx) ?: return@TrackTable
+                        val curUid = itemUids[curTrack.id] ?: return@TrackTable
+                        val afterTarget = tracks.getOrNull(idx + 2)
+                        val beforeUid = afterTarget?.let { itemUids[it.id] }
+                        container.scope.launch {
+                            if (container.reorderSpotifyPlaylistTrack(playlistId, curUid, beforeUid).isSuccess) {
+                                val reordered = tracks.toMutableList().apply { add(idx + 1, removeAt(idx)) }
+                                data = details.copy(tracks = reordered)
+                            }
+                        }
+                    } else null,
                     modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
                 )
             }
 
-            if (showRenameDialog) {
-                var newName by remember(pl.name) { mutableStateOf(pl.name) }
-                AlertDialog(
-                    onDismissRequest = { showRenameDialog = false },
-                    title = { Text("Переименовать плейлист") },
-                    text = {
-                        OutlinedTextField(
-                            value = newName,
-                            onValueChange = { newName = it },
-                            label = { Text("Новое название") },
-                            singleLine = true,
-                        )
+            if (showEditDialog) {
+                EditSpotifyPlaylistDialog(
+                    playlistId = playlistId,
+                    initialName = pl.name,
+                    initialDescription = pl.description.orEmpty().replace(Regex("<[^>]+>"), ""),
+                    currentCoverUrl = coverUrl,
+                    container = container,
+                    onDismiss = { showEditDialog = false },
+                    onSaved = {
+                        container.scope.launch {
+                            container.spotifyCatalog.getPlaylistDetails(playlistId, forceRefresh = true)
+                                .onSuccess { data = it }
+                        }
                     },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            val trimmed = newName.trim()
-                            if (trimmed.isNotEmpty()) {
-                                container.scope.launch {
-                                    if (container.renameSpotifyPlaylist(playlistId, trimmed).isSuccess) {
-                                        data = details.copy(playlist = pl.copy(name = trimmed))
-                                    }
-                                }
-                            }
-                            showRenameDialog = false
-                        }) { Text("Сохранить") }
+                )
+            }
+
+            if (showAddTracksDialog) {
+                AddTracksToPlaylistDialog(
+                    playlistId = playlistId,
+                    playlistName = pl.name,
+                    container = container,
+                    onDismiss = { showAddTracksDialog = false },
+                    onTracksAdded = {
+                        container.scope.launch {
+                            container.spotifyCatalog.getPlaylistDetails(playlistId, forceRefresh = true)
+                                .onSuccess { data = it }
+                        }
                     },
-                    dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text("Отмена") } },
                 )
             }
         }
@@ -339,6 +374,9 @@ fun SpotifyAlbumDetailScreen(albumId: String, container: AppContainer, onOpenArt
                             Text("Об исполнителе", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                         }
                     }
+                    IconButton(onClick = { container.shareAlbum(album.id, album.name) }) {
+                        Icon(Icons.Default.Share, contentDescription = "Поделиться ссылкой", tint = palette.textSecondary, modifier = Modifier.size(22.dp))
+                    }
                 }
 
                 TrackTable(
@@ -414,11 +452,19 @@ fun SpotifyArtistDetailScreen(artistId: String, container: AppContainer, onOpenA
                     verticalArrangement = Arrangement.spacedBy(22.dp),
                 ) {
                     if (topTracks.isNotEmpty()) {
-                        SpotifyPlayFab(
-                            isPlaying = false,
-                            size = 52.dp,
-                            onClick = { container.playFromList(topTracks, 0, contextTitle = ov.name) },
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SpotifyPlayFab(
+                                isPlaying = false,
+                                size = 52.dp,
+                                onClick = { container.playFromList(topTracks, 0, contextTitle = ov.name) },
+                            )
+                            IconButton(onClick = { container.shareArtist(ov.id, ov.name) }) {
+                                Icon(Icons.Default.Share, contentDescription = "Поделиться ссылкой", tint = palette.textSecondary, modifier = Modifier.size(22.dp))
+                            }
+                        }
                         Text("Популярные треки", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         Box(modifier = Modifier.fillMaxWidth().height((minOf(topTracks.size, 8) * 56 + 44).dp)) {
                             TrackTable(topTracks.take(8), container, localPlaylists, contextTitle = ov.name, onOpenArtist = onOpenArtist, modifier = Modifier.fillMaxSize())

@@ -14,8 +14,12 @@ package com.music.spotui.desktop.audio.mixer
 import com.music.spotui.desktop.audio.decoder.PcmAudioSource
 import com.music.spotui.desktop.audio.dsp.BeatSpectrumAnalyzer
 import com.music.spotui.desktop.audio.dsp.CrossfadeBiquadFilter
+import com.music.spotui.desktop.audio.dsp.LosslessSpectrumAnalyzer
+import com.music.spotui.desktop.audio.dsp.LosslessVerdict
 import com.music.spotui.desktop.audio.dsp.SoundPipeline
 import com.music.spotui.desktop.audio.dsp.SpeedPitchProcessor
+import com.music.spotui.desktop.audio.karaoke.KaraokeController
+import com.music.spotui.desktop.audio.karaoke.KaraokeMode
 import com.music.spotui.desktop.domain.model.AudioPipelineConfig
 import com.music.spotui.desktop.domain.model.PlaybackSnapshot
 import com.music.spotui.desktop.domain.model.PlaybackStatus
@@ -31,26 +35,61 @@ import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
 import javax.sound.sampled.SourceDataLine
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/** Real-time technical telemetry displayed in the Nerd Stats overlay (`Ctrl+I`). */
+data class AudioEngineTelemetry(
+    val sourceLabel: String = "",
+    val codec: String = "",
+    val sampleRateHz: Int = 44_100,
+    val channels: Int = 2,
+    val bitDepth: Int = 16,
+    val bitrateKbps: Int = 0,
+    val outputDeviceName: String = "System Default",
+    val bufferLatencyMs: Int = 90,
+    val measuredLufs: Float = Float.NaN,
+    val peakLeftDb: Float = -60f,
+    val peakRightDb: Float = -60f,
+    val dspSummary: String = "Off",
+    val crossfadeActive: Boolean = false,
+    val automixBpm: Float? = null,
+    val losslessVerdict: LosslessVerdict = LosslessVerdict.ANALYZING,
+    val estimatedCutoffKhz: Float = 0f,
+)
+
 /** Platform-agnostic PCM audio output sink. */
 interface AudioSink : Closeable {
+    val activeDeviceName: String get() = "System Default"
+    fun selectDevice(deviceName: String?) = Unit
     fun open(sampleRateHz: Int, channels: Int)
     fun write(interleavedStereoFloat: FloatArray, frameCount: Int)
     fun flush()
 }
 
 /**
- * Standard JVM AudioSink outputting 16-bit stereo PCM to the system default audio device
+ * Standard JVM AudioSink outputting 16-bit stereo PCM to the selected or system default audio device
  * (Windows WASAPI shared mixer via Java Sound, PulseAudio/ALSA on Linux, CoreAudio on macOS).
  */
 class JavaSoundAudioSink : AudioSink {
     private var line: SourceDataLine? = null
     private var pcmBytes = ByteArray(4096)
+
+    @Volatile
+    private var preferredDeviceName: String? = null
+
+    @Volatile
+    override var activeDeviceName: String = "System Default"
+        private set
+
+    override fun selectDevice(deviceName: String?) {
+        preferredDeviceName = deviceName?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     override fun open(sampleRateHz: Int, channels: Int) {
         close()
@@ -64,12 +103,42 @@ class JavaSoundAudioSink : AudioSink {
             false,
         )
         val info = DataLine.Info(SourceDataLine::class.java, format)
-        val dataLine = AudioSystem.getLine(info) as SourceDataLine
+        val wanted = preferredDeviceName
+        var chosenName: String? = null
+        val dataLine: SourceDataLine = if (wanted != null) {
+            val matchedInfo = runCatching {
+                AudioSystem.getMixerInfo().firstOrNull { mi ->
+                    mi.name.equals(wanted, ignoreCase = true) &&
+                        runCatching { AudioSystem.getMixer(mi).isLineSupported(info) }.getOrDefault(false)
+                }
+            }.getOrNull()
+            if (matchedInfo != null) {
+                val matchedLine = runCatching {
+                    AudioSystem.getMixer(matchedInfo).getLine(info) as SourceDataLine
+                }.getOrNull()
+                if (matchedLine != null) {
+                    chosenName = matchedInfo.name
+                    matchedLine
+                } else {
+                    AudioSystem.getLine(info) as SourceDataLine
+                }
+            } else {
+                AudioSystem.getLine(info) as SourceDataLine
+            }
+        } else {
+            AudioSystem.getLine(info) as SourceDataLine
+        }
         // ~90ms hardware buffer: responsive volume/EQ/seek without dropouts
         val bufferBytes = (sampleRateHz * channels * 2 * 0.09).roundToInt().coerceAtLeast(8192)
         dataLine.open(format, bufferBytes)
         dataLine.start()
         line = dataLine
+        activeDeviceName = chosenName ?: runCatching {
+            val mixerDesc = AudioSystem.getMixerInfo()
+                .firstOrNull { runCatching { AudioSystem.getMixer(it).isLineSupported(info) }.getOrDefault(false) }
+                ?.name
+            mixerDesc?.ifBlank { "System Default" } ?: "System Default"
+        }.getOrDefault("System Default")
     }
 
     override fun write(interleavedStereoFloat: FloatArray, frameCount: Int) {
@@ -96,6 +165,34 @@ class JavaSoundAudioSink : AudioSink {
             line?.close()
         }
         line = null
+    }
+
+    companion object {
+        /** Lists output mixer names capable of opening a 16-bit stereo PCM [SourceDataLine]. */
+        fun listOutputDevices(sampleRateHz: Int = 44_100): List<String> = runCatching {
+            val format = AudioFormat(
+                AudioFormat.Encoding.PCM_SIGNED,
+                sampleRateHz.toFloat(),
+                16,
+                2,
+                4,
+                sampleRateHz.toFloat(),
+                false,
+            )
+            val info = DataLine.Info(SourceDataLine::class.java, format)
+            AudioSystem.getMixerInfo()
+                .asSequence()
+                .filter { mi ->
+                    val name = mi.name.trim()
+                    name.isNotEmpty() && !name.startsWith("Port ", ignoreCase = true)
+                }
+                .filter { mi ->
+                    runCatching { AudioSystem.getMixer(mi).isLineSupported(info) }.getOrDefault(false)
+                }
+                .map { it.name.trim() }
+                .distinct()
+                .toList()
+        }.getOrDefault(emptyList())
     }
 }
 
@@ -143,6 +240,8 @@ class DualDeckAudioEngine(
         val sourceLabel: String,
         val knownTrackLufs: Float? = null,
         val knownAlbumLufs: Float? = null,
+        val automixPlan: AutomixTransitionPlan? = null,
+        val openKaraokeSource: (() -> PcmAudioSource)? = null,
     )
 
     interface Listener {
@@ -158,9 +257,20 @@ class DualDeckAudioEngine(
     private var audioThread: Thread? = null
 
     val pipeline = SoundPipeline(sampleRateHz, channels = 2)
+    val karaoke = KaraokeController()
     private val spectrum = BeatSpectrumAnalyzer(bandCount = 24, sampleRateHz = sampleRateHz)
+    private val losslessAnalyzer = LosslessSpectrumAnalyzer(sampleRateHz)
     private var activeSpeedPitch = SpeedPitchProcessor(sampleRateHz)
     private var standbySpeedPitch = SpeedPitchProcessor(sampleRateHz)
+
+    @Volatile
+    private var externalFadeGain: Float = 1.0f
+
+    @Volatile
+    private var lastTelemetryPublishNs: Long = 0L
+
+    private var smoothedPeakL: Float = 0f
+    private var smoothedPeakR: Float = 0f
 
     private var activeDeck: Deck? = null
     private var standbyDeck: Deck? = null
@@ -191,6 +301,7 @@ class DualDeckAudioEngine(
     }
 
     private var config: AudioPipelineConfig = AudioPipelineConfig()
+    private var currentOutputDeviceName: String = ""
     private var playing = false
 
     // Crossfade runtime state
@@ -208,13 +319,46 @@ class DualDeckAudioEngine(
     private val _spectrumBars = MutableStateFlow(FloatArray(24))
     val spectrumBars: StateFlow<FloatArray> = _spectrumBars.asStateFlow()
 
+    private val _telemetry = MutableStateFlow(AudioEngineTelemetry(sampleRateHz = sampleRateHz))
+    val telemetry: StateFlow<AudioEngineTelemetry> = _telemetry.asStateFlow()
+
+    /** Smooth external gain multiplier (e.g. Sleep Timer fade-out) applied without touching saved masterVolume. */
+    fun setFadeMultiplier(gain: Float) {
+        externalFadeGain = gain.coerceIn(0f, 1f)
+    }
+
+    /** Switches the active audio output device cleanly without losing playback position. */
+    fun setOutputDevice(deviceName: String) {
+        val normalized = deviceName.trim()
+        synchronized(lock) {
+            if (normalized == currentOutputDeviceName && running.get()) return
+            currentOutputDeviceName = normalized
+            sink.selectDevice(normalized.ifEmpty { null })
+            if (running.get()) {
+                runCatching {
+                    sink.open(sampleRateHz, 2)
+                }.onFailure { err ->
+                    System.err.println("[AudioEngine] Failed to switch output device '$normalized': ${err.message}")
+                    sink.selectDevice(null)
+                    runCatching { sink.open(sampleRateHz, 2) }
+                }
+                publishTelemetryLocked(force = true)
+            }
+        }
+    }
+
     fun updateConfig(newConfig: AudioPipelineConfig) {
+        val deviceChanged: Boolean
         synchronized(lock) {
             config = newConfig
             pipeline.updateConfig(newConfig)
             val (speed, pitch) = effectiveSpeedAndPitch(newConfig)
             // Keep volume, speed & pitch synchronized immediately even while idle or paused.
             _snapshot.value = _snapshot.value.copy(volume = newConfig.masterVolume, speed = speed, pitch = pitch)
+            deviceChanged = newConfig.outputDeviceName.trim() != currentOutputDeviceName
+        }
+        if (deviceChanged) {
+            setOutputDevice(newConfig.outputDeviceName)
         }
     }
 
@@ -240,6 +384,7 @@ class DualDeckAudioEngine(
         synchronized(lock) {
             playing = false
             crossfading = false
+            karaoke.stop()
             reportAndCloseActive()
             closeStandbyLocked()
             sink.flush()
@@ -283,11 +428,17 @@ class DualDeckAudioEngine(
             outgoingFilter.reset()
             incomingFilter.reset()
             activeSpeedPitch.reset()
+            losslessAnalyzer.reset()
+            smoothedPeakL = 0f
+            smoothedPeakR = 0f
+            externalFadeGain = 1.0f
             pipeline.clearState()
             pipeline.beginTrack(deck.knownTrackLufs, deck.knownAlbumLufs)
             playing = autoPlay
+            karaoke.onTrackBound(deck.track.id, deck.openKaraokeSource)
             sink.flush()
             publishSnapshotLocked(if (autoPlay) PlaybackStatus.PLAYING else PlaybackStatus.PAUSED)
+            publishTelemetryLocked(force = true)
         }
     }
 
@@ -311,6 +462,9 @@ class DualDeckAudioEngine(
         synchronized(lock) {
             if (activeDeck == null) return
             playing = shouldPlay
+            if (shouldPlay && externalFadeGain < 0.05f) {
+                externalFadeGain = 1.0f
+            }
             if (!shouldPlay) {
                 sink.flush()
                 spectrum.reset()
@@ -330,6 +484,7 @@ class DualDeckAudioEngine(
                 incomingFilter.reset()
             }
             deck.source.seekToMs(positionMs.coerceAtLeast(0L))
+            karaoke.onSeek()
             activeSpeedPitch.reset()
             pipeline.clearState()
             sink.flush()
@@ -341,6 +496,7 @@ class DualDeckAudioEngine(
         synchronized(lock) {
             playing = false
             crossfading = false
+            karaoke.stop()
             reportAndCloseActive()
             closeStandbyLocked()
             sink.flush()
@@ -374,7 +530,9 @@ class DualDeckAudioEngine(
             val pos = deckA.source.positionMs
             val rawRemaining = if (duration > 0L) (duration - pos).coerceAtLeast(0L) else Long.MAX_VALUE
             val remaining = if (rawRemaining == Long.MAX_VALUE) Long.MAX_VALUE else CrossfadeTiming.clockTime(rawRemaining, speed)
-            val fadeMs = config.crossfadeMs
+            val automixPlan = if (config.automixEnabled) (standbyDeck?.automixPlan ?: deckA.automixPlan) else null
+            val fadeMs = if (automixPlan != null && automixPlan.crossfadeMs > 0) automixPlan.crossfadeMs else config.crossfadeMs
+            val useDjFilter = if (automixPlan != null) automixPlan.djFilter else config.djCrossfadeFilter
 
             // Trigger standby preparation ahead of track boundary
             if (standbyDeck == null && standbyRequestedForTrackId != deckA.track.id) {
@@ -409,7 +567,6 @@ class DualDeckAudioEngine(
                     return 0
                 }
                 val progressMid = ((crossfadeElapsedFrames + frames / 2).toFloat() / crossfadeTotalFrames.toFloat()).coerceIn(0f, 1f)
-                val useDjFilter = config.djCrossfadeFilter
                 if (useDjFilter) {
                     // Exponential DJ sweep: outgoing LPF 20k -> 220 Hz, incoming HPF 1800 -> 20 Hz
                     val lpfHz = (20_000.0 * (220.0 / 20_000.0).pow(progressMid.toDouble())).toFloat()
@@ -490,11 +647,36 @@ class DualDeckAudioEngine(
             }
 
             if (renderedFrames > 0) {
+                // Analyze raw decoded stereo signal before karaoke/DSP/EQ/limiter alters HF content
+                losslessAnalyzer.analyze(outBuf, renderedFrames)
+                val karaokePosMs = activeDeck?.source?.positionMs ?: pos
+                karaoke.processBuffer(outBuf, renderedFrames, sampleRateHz, karaokePosMs, speed, playing)
                 pipeline.processBuffer(outBuf, renderedFrames)
+                val fadeGain = externalFadeGain
+                if (fadeGain < 0.999f) {
+                    val samples = renderedFrames * 2
+                    for (i in 0 until samples) {
+                        outBuf[i] *= fadeGain
+                    }
+                }
+                var peakL = 0f
+                var peakR = 0f
+                for (i in 0 until renderedFrames) {
+                    val l = abs(outBuf[i * 2])
+                    val r = abs(outBuf[i * 2 + 1])
+                    if (l > peakL) peakL = l
+                    if (r > peakR) peakR = r
+                }
+                smoothedPeakL = maxOf(peakL, smoothedPeakL * 0.85f)
+                smoothedPeakR = maxOf(peakR, smoothedPeakR * 0.85f)
+
                 val nowNs = System.nanoTime()
                 val stateChanged = (crossfading != wasCrossfading) || (transitionedTo != null)
                 if (stateChanged || nowNs - lastSnapshotPublishNs >= SNAPSHOT_INTERVAL_NS) {
                     publishSnapshotLocked(PlaybackStatus.PLAYING)
+                }
+                if (stateChanged || nowNs - lastTelemetryPublishNs >= TELEMETRY_INTERVAL_NS) {
+                    publishTelemetryLocked(force = true)
                 }
             }
         }
@@ -557,8 +739,11 @@ class DualDeckAudioEngine(
         crossfadeElapsedFrames = 0L
         outgoingFilter.reset()
         incomingFilter.reset()
+        losslessAnalyzer.reset()
+        karaoke.onTrackBound(next.track.id, next.openKaraokeSource)
         pipeline.beginTrack(next.knownTrackLufs, next.knownAlbumLufs)
         publishSnapshotLocked(PlaybackStatus.PLAYING)
+        publishTelemetryLocked(force = true)
         return next.track
     }
 
@@ -635,9 +820,52 @@ class DualDeckAudioEngine(
         )
     }
 
+    private fun publishTelemetryLocked(force: Boolean = false) {
+        val nowNs = System.nanoTime()
+        if (!force && nowNs - lastTelemetryPublishNs < TELEMETRY_INTERVAL_NS) return
+        lastTelemetryPublishNs = nowNs
+        val deck = activeDeck
+        val track = deck?.track
+        val losslessRes = losslessAnalyzer.result()
+        val dspParts = buildList {
+            when (karaoke.state.value.mode) {
+                KaraokeMode.AI -> add("AI Караоке")
+                KaraokeMode.SIMPLE -> add("Караоке (баз.)")
+                KaraokeMode.PREPARING -> add("Караоке (подготовка)")
+                KaraokeMode.OFF -> Unit
+            }
+            if (config.equalizer.enabled) add("EQ (${config.equalizer.presetName})")
+            if (config.effect.isActive) add(config.effect.sceneName)
+            if (config.loudnessMode != com.music.spotui.desktop.domain.model.LoudnessMode.OFF) add("LUFS ${config.loudnessTarget.targetLufs.toInt()}")
+            if (config.automixEnabled) add("Automix")
+        }
+        val toDb: (Float) -> Float = { amp ->
+            if (amp <= 0.0001f) -60f else (20.0 * log10(amp.toDouble())).toFloat().coerceIn(-60f, 0f)
+        }
+        _telemetry.value = AudioEngineTelemetry(
+            sourceLabel = deck?.sourceLabel.orEmpty(),
+            codec = track?.codec.orEmpty().ifBlank { deck?.sourceLabel?.substringAfter("· ", "") ?: "" },
+            sampleRateHz = track?.sampleRateHz?.takeIf { it > 0 } ?: sampleRateHz,
+            channels = 2,
+            bitDepth = track?.bitDepth?.takeIf { it > 0 } ?: 16,
+            bitrateKbps = track?.bitrateKbps ?: 0,
+            outputDeviceName = sink.activeDeviceName,
+            bufferLatencyMs = 90,
+            measuredLufs = pipeline.loudnessMeter.currentLufs(),
+            peakLeftDb = toDb(smoothedPeakL),
+            peakRightDb = toDb(smoothedPeakR),
+            dspSummary = if (dspParts.isEmpty()) "Direct / Bypass" else dspParts.joinToString(" · "),
+            crossfadeActive = crossfading,
+            automixBpm = deck?.automixPlan?.tempoBpm,
+            losslessVerdict = losslessRes.verdict,
+            estimatedCutoffKhz = losslessRes.estimatedCutoffKhz,
+        )
+    }
+
     override fun close() {
         running.set(false)
         audioThread?.interrupt()
+        karaoke.stop()
         stop()
         sink.close()
     }
@@ -646,5 +874,6 @@ class DualDeckAudioEngine(
         const val QUANTUM_FRAMES = 512
         private const val SNAPSHOT_INTERVAL_NS = 65_000_000L // ~15 Hz to keep Compose UI responsive
         private const val SPECTRUM_INTERVAL_NS = 40_000_000L // ~25 Hz when a visualizer is mounted
+        private const val TELEMETRY_INTERVAL_NS = 500_000_000L // 2 Hz for Nerd Stats HUD
     }
 }

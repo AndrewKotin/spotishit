@@ -150,6 +150,9 @@ fun main(args: Array<String>) {
                     event.isCtrlPressed && event.key == Key.F -> {
                         keyCommands.tryEmit(KeyboardCommand.OpenSearch); true
                     }
+                    event.isCtrlPressed && event.key == Key.I -> {
+                        keyCommands.tryEmit(KeyboardCommand.ToggleNerdStats); true
+                    }
                     event.isCtrlPressed && event.key == Key.DirectionRight -> {
                         container.skipNext(); true
                     }

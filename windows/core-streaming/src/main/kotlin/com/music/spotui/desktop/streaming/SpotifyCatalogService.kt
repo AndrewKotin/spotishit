@@ -15,10 +15,14 @@ import com.metrolist.spotify.Spotify
 import com.metrolist.spotify.SpotifyArtistOverview
 import com.metrolist.spotify.models.SpotifyAlbum
 import com.metrolist.spotify.models.SpotifyArtist
+import com.metrolist.spotify.models.SpotifyAudioAnalysis
+import com.metrolist.spotify.models.SpotifyEpisodeDetails
 import com.metrolist.spotify.models.SpotifyHomeFeed
+import com.metrolist.spotify.models.SpotifyHomeFeedItem
 import com.metrolist.spotify.models.SpotifyImage
 import com.metrolist.spotify.models.SpotifyPlaylist
 import com.metrolist.spotify.models.SpotifySearchResult
+import com.metrolist.spotify.models.SpotifyShowDetails
 import com.metrolist.spotify.models.SpotifyTrack
 import com.music.spotui.desktop.domain.model.LyricLine
 import com.music.spotui.desktop.domain.model.LyricsDocument
@@ -85,6 +89,8 @@ class SpotifyCatalogService(
     private val artistCache = TtlLruCache<String, SpotifyArtistOverview>(maxEntries = 64, ttlMs = 15L * 60_000L)
     private val searchCache = TtlLruCache<String, SpotifySearchResult>(maxEntries = 48, ttlMs = 3L * 60_000L)
     private val radioCache = TtlLruCache<String, List<Track>>(maxEntries = 24, ttlMs = 10L * 60_000L)
+    private val newReleasesCache = TtlLruCache<String, List<SpotifyAlbum>>(maxEntries = 4, ttlMs = 10L * 60_000L)
+    private val audioAnalysisCache = TtlLruCache<String, SpotifyAudioAnalysis>(maxEntries = 64, ttlMs = 30L * 60_000L)
     private val inflight = ConcurrentHashMap<String, CompletableDeferred<Result<Any?>>>()
 
     fun peekPlaylistDetails(playlistId: String): SpotifyPlaylistDetails? = playlistCache.get(playlistId)
@@ -98,6 +104,8 @@ class SpotifyCatalogService(
         artistCache.clear()
         searchCache.clear()
         radioCache.clear()
+        newReleasesCache.clear()
+        audioAnalysisCache.clear()
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -278,17 +286,114 @@ class SpotifyCatalogService(
             .onSuccess { playlistCache.remove(playlistId) }
     }
 
+    suspend fun editPlaylistDetails(
+        playlistId: String,
+        name: String,
+        description: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        withAccountToken {
+            Spotify.editPlaylistAttributes(
+                playlistId = playlistId,
+                newName = name.trim().takeIf { it.isNotEmpty() },
+                newDescription = description.trim(),
+            )
+        }.onSuccess { playlistCache.remove(playlistId) }
+    }
+
+    suspend fun setPlaylistCover(playlistId: String, jpegBytes: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
+        withAccountToken { Spotify.setPlaylistCover(playlistId, jpegBytes) }
+            .onSuccess { playlistCache.remove(playlistId) }
+    }
+
+    suspend fun movePlaylistItem(
+        playlistId: String,
+        itemUid: String,
+        beforeUid: String?,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        withAccountToken { Spotify.moveItemsInPlaylist(playlistId, listOf(itemUid), beforeUid) }
+            .onSuccess { playlistCache.remove(playlistId) }
+    }
+
     suspend fun deleteOrUnfollowSpotifyPlaylist(playlistId: String): Result<Unit> = withContext(Dispatchers.IO) {
         withAccountToken { Spotify.removePlaylist(playlistId) }
             .onSuccess { playlistCache.remove(playlistId) }
     }
 
     suspend fun addTrackToSpotifyPlaylist(playlistId: String, spotifyTrackId: String): Result<Unit> =
+        addTracksToSpotifyPlaylist(playlistId, listOf(spotifyTrackId))
+
+    suspend fun addTracksToSpotifyPlaylist(playlistId: String, spotifyTrackIds: List<String>): Result<Unit> =
         withContext(Dispatchers.IO) {
+            val uris = spotifyTrackIds.filter { it.isNotBlank() }.map { "spotify:track:$it" }
+            if (uris.isEmpty()) return@withContext Result.success(Unit)
             withAccountToken {
-                Spotify.addTracksToPlaylist(playlistId, listOf("spotify:track:$spotifyTrackId"))
+                Spotify.addTracksToPlaylist(playlistId, uris)
             }.onSuccess { playlistCache.remove(playlistId) }
         }
+
+    suspend fun getNewReleases(limit: Int = 50, forceRefresh: Boolean = false): Result<List<SpotifyAlbum>> =
+        withContext(Dispatchers.IO) {
+            val key = "nr:$limit"
+            if (!forceRefresh) newReleasesCache.get(key)?.let { return@withContext Result.success(it) }
+            coalesce(key) {
+                withAccountToken {
+                    Spotify.newReleases(limit = limit, offset = 0).map { resp ->
+                        resp.albums?.items.orEmpty()
+                    }
+                }.onSuccess { newReleasesCache.put(key, it) }
+            }
+        }
+
+    suspend fun getAudioAnalysis(spotifyTrackId: String): Result<SpotifyAudioAnalysis> =
+        withContext(Dispatchers.IO) {
+            audioAnalysisCache.get(spotifyTrackId)?.let { return@withContext Result.success(it) }
+            coalesce("aa:$spotifyTrackId") {
+                withAccountToken { Spotify.audioAnalysis(spotifyTrackId) }
+                    .onSuccess { audioAnalysisCache.put(spotifyTrackId, it) }
+            }
+        }
+
+    suspend fun getFollowedShows(): Result<List<SpotifyShowDetails>> = withContext(Dispatchers.IO) {
+        withAccountToken { Spotify.followedShows() }
+    }
+
+    suspend fun getNewEpisodes(limit: Int = 40): Result<List<SpotifyEpisodeDetails>> = withContext(Dispatchers.IO) {
+        withAccountToken { Spotify.newEpisodes(limit) }
+    }
+
+    suspend fun searchPodcasts(query: String, limit: Int = 18): Result<List<SpotifyHomeFeedItem.Show>> =
+        withContext(Dispatchers.IO) {
+            withCatalogToken { Spotify.searchShows(query.trim(), audiobooks = false, limit = limit) }
+        }
+
+    suspend fun getShowDetails(showId: String): Result<Pair<SpotifyShowDetails, List<SpotifyEpisodeDetails>>> =
+        withContext(Dispatchers.IO) {
+            withCatalogToken {
+                val show = Spotify.showDetails(showId).getOrElse { return@withCatalogToken Result.failure(it) }
+                val episodes = Spotify.showEpisodePage(showId, offset = 0, limit = 50).getOrNull()?.items.orEmpty()
+                Result.success(show to episodes)
+            }
+        }
+
+    suspend fun getEpisodeAudioUrl(episodeId: String): Result<String?> = withContext(Dispatchers.IO) {
+        withAccountToken {
+            Spotify.episodeAudio(episodeId).map { it.url?.takeIf { u -> u.isNotBlank() } }
+        }
+    }
+
+    suspend fun getUserTopContent(timeRange: String): Result<Spotify.TopContent> = withContext(Dispatchers.IO) {
+        withAccountToken {
+            Spotify.userTopContent(timeRange = timeRange, artistLimit = 10, trackLimit = 15)
+        }
+    }
+
+    suspend fun getRecommendedTracks(spotifyTrackId: String): Result<List<Track>> = withContext(Dispatchers.IO) {
+        withCatalogToken {
+            Spotify.recommendedTracks(spotifyTrackId).map { list ->
+                list.filter { it.id.isNotBlank() }.map { it.toDesktopTrack() }
+            }
+        }
+    }
 
     suspend fun removeTrackFromSpotifyPlaylist(
         playlistId: String,
@@ -314,7 +419,14 @@ class SpotifyCatalogService(
                     val cover = album.images.bestUrl()
                     val tracks = album.tracks?.items.orEmpty()
                         .filter { it.id.isNotBlank() }
-                        .map { t -> t.toDesktopTrack(albumFallback = album.name, coverFallback = cover) }
+                        .map { t ->
+                            t.toDesktopTrack(
+                                albumFallback = album.name,
+                                coverFallback = cover,
+                                albumIdFallback = album.id,
+                                releaseDateFallback = album.releaseDate,
+                            )
+                        }
                     (album to tracks).also { albumCache.put(albumId, it) }
                 }
             }
@@ -381,8 +493,12 @@ class SpotifyCatalogService(
             albumFallback: String = "",
             coverFallback: String? = null,
             liked: Boolean = false,
+            albumIdFallback: String? = null,
+            releaseDateFallback: String? = null,
         ): Track {
             val cover = album?.images?.bestUrl() ?: coverFallback
+            val resolvedAlbumId = album?.id?.takeIf { it.isNotBlank() } ?: albumIdFallback?.takeIf { it.isNotBlank() }
+            val resolvedReleaseDate = album?.releaseDate?.takeIf { it.isNotBlank() } ?: releaseDateFallback?.takeIf { it.isNotBlank() }
             return Track(
                 id = "spotify:$id",
                 title = name.ifBlank { "Untitled Track" },
@@ -394,6 +510,9 @@ class SpotifyCatalogService(
                 artworkUrl = cover,
                 spotifyTrackId = id,
                 spotifyArtistId = artists.firstOrNull()?.id?.takeIf { it.isNotBlank() },
+                spotifyAlbumId = resolvedAlbumId,
+                releaseDate = resolvedReleaseDate,
+                year = resolvedReleaseDate?.take(4)?.toIntOrNull() ?: 0,
                 isrc = isrc,
                 trackNumber = trackNumber ?: 0,
                 discNumber = discNumber ?: 1,

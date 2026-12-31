@@ -105,7 +105,9 @@ data class AudioPipelineConfig(
     val loudnessTarget: LoudnessTarget = LoudnessTarget.NORMAL,
     val crossfadeMs: Int = 0, // 0 = pure gapless, up to 12_000 ms
     val djCrossfadeFilter: Boolean = true,
+    val automixEnabled: Boolean = false,
     val gaplessEnabled: Boolean = true,
     val masterVolume: Float = 0.85f,
     val outputSampleRateHz: Int = 44_100,
+    val outputDeviceName: String = "",
 )

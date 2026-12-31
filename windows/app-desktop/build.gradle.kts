@@ -46,7 +46,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb, TargetFormat.Dmg)
             packageName = "Spotishit"
-            packageVersion = "1.1.0"
+            packageVersion = "1.2.0"
             description = "Spotishit Desktop - Open Music Player Framework"
             vendor = "Spotishit Contributors"
             licenseFile.set(project.file("../../LICENSE"))
@@ -61,6 +61,7 @@ compose.desktop {
                 "java.scripting",
                 "java.net.http",
                 "java.xml",
+                "jdk.httpserver",
                 "jdk.unsupported",
                 "jdk.crypto.ec",
             )

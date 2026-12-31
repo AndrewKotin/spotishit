@@ -46,6 +46,8 @@ data class Track(
     val artworkUrl: String? = null,
     val spotifyTrackId: String? = null,
     val spotifyArtistId: String? = null,
+    val spotifyAlbumId: String? = null,
+    val releaseDate: String? = null,
     val isrc: String? = null,
     val trackNumber: Int = 0,
     val discNumber: Int = 1,

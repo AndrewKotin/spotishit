@@ -41,12 +41,23 @@ import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
 @Serializable
+data class StoredSpotifyAccount(
+    val id: String,
+    val displayName: String = "",
+    val avatarUrl: String? = null,
+    val spDc: String,
+    val spKey: String = "",
+)
+
+@Serializable
 data class SpotifySessionData(
     val spDc: String = "",
     val spKey: String = "",
     val deviceId: String = SpotifyClientTokenFetcher.randomHex(16),
     val clientToken: String = "",
     val clientTokenExpiresAtMs: Long = 0L,
+    val accounts: List<StoredSpotifyAccount> = emptyList(),
+    val activeAccountId: String? = null,
 )
 
 data class SpotifyAuthState(
@@ -56,6 +67,7 @@ data class SpotifyAuthState(
     val statusMessage: String = "Connecting to Spotify catalog…",
     val isConnecting: Boolean = false,
     val lastError: String? = null,
+    val savedAccounts: List<StoredSpotifyAccount> = emptyList(),
 )
 
 /**
@@ -187,12 +199,14 @@ class SpotifySessionManager(
         if (session.spDc.isNotBlank()) {
             val accResult = refreshAccountTokenAndProfile()
             accResult.onSuccess { user ->
+                val updated = upsertAccountLocked(user, session.spDc, session.spKey)
                 _authState.value = SpotifyAuthState(
                     isSignedIn = true,
                     user = user,
                     hasAnonymousCatalog = anonOk,
                     statusMessage = "Connected as ${user.displayName?.ifBlank { null } ?: user.id}",
                     isConnecting = false,
+                    savedAccounts = updated.accounts,
                 )
             }.onFailure { err ->
                 _authState.value = SpotifyAuthState(
@@ -202,6 +216,7 @@ class SpotifySessionManager(
                     statusMessage = if (anonOk) "Guest catalog ready (saved session expired)" else "Spotify offline",
                     isConnecting = false,
                     lastError = err.message ?: "Saved Spotify session could not be restored",
+                    savedAccounts = session.accounts,
                 )
             }
         } else {
@@ -212,6 +227,7 @@ class SpotifySessionManager(
                 statusMessage = if (anonOk) "Guest catalog connected (sign in for your library)" else "Unable to reach Spotify",
                 isConnecting = false,
                 lastError = if (anonOk) null else "Could not acquire Spotify anonymous token",
+                savedAccounts = session.accounts,
             )
         }
     }
@@ -258,10 +274,7 @@ class SpotifySessionManager(
         }
 
         val user = meRes.getOrThrow()
-        synchronized(fileLock) {
-            session = session.copy(spDc = spDc, spKey = spKey)
-            saveSession(session)
-        }
+        val updated = upsertAccountLocked(user, spDc, spKey)
 
         _authState.value = _authState.value.copy(
             isSignedIn = true,
@@ -269,17 +282,66 @@ class SpotifySessionManager(
             isConnecting = false,
             statusMessage = "Connected as ${user.displayName?.ifBlank { null } ?: user.id}",
             lastError = null,
+            savedAccounts = updated.accounts,
         )
         return Result.success(user)
     }
 
-    /** Clears the stored Spotify account session while keeping anonymous catalog search active. */
+    /** Switches instantly to another previously connected Spotify account without re-logging in. */
+    suspend fun switchAccount(accountId: String): Result<SpotifyUser> {
+        val target = session.accounts.firstOrNull { it.id == accountId }
+            ?: return Result.failure(IllegalArgumentException("Аккаунт не найден"))
+        val cookie = if (target.spKey.isNotBlank()) "sp_dc=${target.spDc}; sp_key=${target.spKey}" else target.spDc
+        return signInWithCookie(cookie)
+    }
+
+    /** Removes a saved account from the multi-account pool. */
+    suspend fun removeAccount(accountId: String) {
+        val wasActive = session.activeAccountId == accountId || _authState.value.user?.id == accountId
+        val nextAccounts = synchronized(fileLock) {
+            val filtered = session.accounts.filterNot { it.id == accountId }
+            session = session.copy(
+                accounts = filtered,
+                activeAccountId = if (wasActive) filtered.firstOrNull()?.id else session.activeAccountId,
+            )
+            saveSession(session)
+            filtered
+        }
+        if (wasActive) {
+            val next = nextAccounts.firstOrNull()
+            if (next != null) {
+                switchAccount(next.id)
+            } else {
+                signOut()
+            }
+        } else {
+            _authState.value = _authState.value.copy(savedAccounts = nextAccounts)
+        }
+    }
+
+    private fun upsertAccountLocked(user: SpotifyUser, spDc: String, spKey: String): SpotifySessionData = synchronized(fileLock) {
+        val avatar = user.images.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }?.url
+        val entry = StoredSpotifyAccount(
+            id = user.id,
+            displayName = user.displayName?.ifBlank { user.id } ?: user.id,
+            avatarUrl = avatar,
+            spDc = spDc,
+            spKey = spKey,
+        )
+        val merged = (listOf(entry) + session.accounts.filterNot { it.id == user.id }).take(6)
+        session = session.copy(spDc = spDc, spKey = spKey, accounts = merged, activeAccountId = user.id)
+        saveSession(session)
+        session
+    }
+
+    /** Clears the active Spotify account session while keeping anonymous catalog search active. */
     suspend fun signOut() {
         Spotify.accessToken = null
         accountTokenExpiresAtMs = 0L
-        synchronized(fileLock) {
-            session = session.copy(spDc = "", spKey = "")
+        val remaining = synchronized(fileLock) {
+            session = session.copy(spDc = "", spKey = "", activeAccountId = null)
             saveSession(session)
+            session.accounts
         }
         val anonOk = ensureCatalogToken(forceRefresh = false)
         _authState.value = SpotifyAuthState(
@@ -287,6 +349,7 @@ class SpotifySessionManager(
             user = null,
             hasAnonymousCatalog = anonOk,
             statusMessage = if (anonOk) "Signed out · Guest catalog active" else "Signed out",
+            savedAccounts = remaining,
         )
     }
 

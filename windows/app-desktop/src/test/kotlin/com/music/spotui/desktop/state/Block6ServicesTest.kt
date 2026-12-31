@@ -11,6 +11,9 @@
 
 package com.music.spotui.desktop.state
 
+import com.music.spotui.desktop.domain.model.Track
+import com.music.spotui.desktop.domain.model.TrackSourceType
+import com.music.spotui.desktop.ui.shell.formatReleaseDateRu
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -80,5 +83,58 @@ class Block6ServicesTest {
 
         val emptyJson = """{"id": 4, "result": {"cookies": [{"name": "other", "value": "x", "domain": ".spotify.com"}]}}"""
         assertNull(SpotifyBrowserLoginHelper.parseSpDcFromCdpResponse(emptyJson))
+    }
+
+    @Test
+    fun `formatReleaseDateRu formats ISO day, month, year and fallback cleanly`() {
+        assertEquals("28 сентября 2018", formatReleaseDateRu("2018-09-28T00:00:00Z"))
+        assertEquals("Сентябрь 2018", formatReleaseDateRu("2018-09"))
+        assertEquals("2018", formatReleaseDateRu("2018"))
+        assertEquals("2020", formatReleaseDateRu(null, fallbackYear = 2020))
+        assertNull(formatReleaseDateRu(null, fallbackYear = 0))
+    }
+
+    @Test
+    fun `ShareLinkBuilder builds direct Spotify links and search fallback for local files`() {
+        val spTrack = Track(
+            id = "spotify:4cOdK2wGLETKBW3PvgPWqT",
+            title = "Never Gonna Give You Up",
+            artist = "Rick Astley",
+            sourceUri = "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
+            sourceType = TrackSourceType.STREAM,
+            spotifyTrackId = "4cOdK2wGLETKBW3PvgPWqT",
+        )
+        val direct = ShareLinkBuilder.forTrack(spTrack)
+        assertTrue(direct.isDirect)
+        assertEquals("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT", direct.url)
+
+        val uriOnly = spTrack.copy(spotifyTrackId = null)
+        assertEquals("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT", ShareLinkBuilder.forTrack(uriOnly).url)
+
+        val httpTrack = Track(
+            id = "ext:1",
+            title = "Demo",
+            artist = "Artist",
+            sourceUri = "https://example.com/song",
+            sourceType = TrackSourceType.STREAM,
+        )
+        val httpLink = ShareLinkBuilder.forTrack(httpTrack)
+        assertTrue(httpLink.isDirect)
+        assertEquals("https://example.com/song", httpLink.url)
+
+        val localTrack = Track(
+            id = "local:1",
+            title = "Сказка",
+            artist = "IC3PEAK",
+            sourceUri = "file:///C:/Music/skazka.flac",
+            sourceType = TrackSourceType.LOCAL,
+        )
+        val fallback = ShareLinkBuilder.forTrack(localTrack)
+        assertTrue(!fallback.isDirect)
+        assertTrue(fallback.url.startsWith("https://open.spotify.com/search/IC3PEAK%20"))
+
+        assertEquals("https://open.spotify.com/album/alb1", ShareLinkBuilder.forAlbum("alb1"))
+        assertEquals("https://open.spotify.com/artist/art1", ShareLinkBuilder.forArtist("art1"))
+        assertEquals("https://open.spotify.com/playlist/pl1", ShareLinkBuilder.forPlaylist("pl1"))
     }
 }

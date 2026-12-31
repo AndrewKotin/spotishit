@@ -33,6 +33,22 @@ enum class LookStyle(val displayName: String, val cornerScale: Float) {
 }
 
 @Serializable
+enum class CoverShape(val displayName: String) {
+    ROUNDED("Скруглённая"),
+    SQUARE("Квадрат"),
+    CIRCLE("Круглая"),
+    VINYL("Винил"),
+}
+
+@Serializable
+enum class PlayerBackdropStyle(val displayName: String) {
+    ADAPTIVE_MESH("Адаптивная сетка"),
+    RADIAL_GLOW("Радиальное свечение"),
+    AMBIENT_GRADIENT("Градиент обложки"),
+    MINIMAL_DARK("Минимал (тёмный)"),
+}
+
+@Serializable
 data class LyricsSourceSettings(
     val wordSyncedEnabled: Boolean = true,
     val lyricsPlusEnabled: Boolean = true,
@@ -46,15 +62,21 @@ data class LyricsSourceSettings(
 data class AppSettings(
     val themePreset: ThemePreset = ThemePreset.SPOTIFY_DARK,
     val lookStyle: LookStyle = LookStyle.CLASSIC,
+    val coverShape: CoverShape = CoverShape.ROUNDED,
+    val playerBackdropStyle: PlayerBackdropStyle = PlayerBackdropStyle.ADAPTIVE_MESH,
     val uiSchemaVersion: Int = 2,
     val customAccentHex: String? = null,
     val musicFolders: List<String> = emptyList(),
     val cacheLimitMb: Int = 1024,
     val prefetchNextTrack: Boolean = true,
+    val offlineMode: Boolean = false,
     val minimizeToTrayOnClose: Boolean = true,
     val showTrackNotifications: Boolean = true,
     val globalMediaKeysEnabled: Boolean = true,
     val smtcEnabled: Boolean = true,
+    val sponsorSkipEnabled: Boolean = true,
+    val lanRemoteEnabled: Boolean = false,
+    val lanRemotePort: Int = 18472,
     val preferredQuality: AudioQualityTier = AudioQualityTier.LOSSLESS,
     val ffmpegPath: String = "ffmpeg",
     val lyricsFontScale: Float = 1.0f,

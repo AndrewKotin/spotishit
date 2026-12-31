@@ -30,12 +30,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.spotui.desktop.audio.dsp.EqualizerPresets
 import com.music.spotui.desktop.audio.dsp.SoundScenes
+import com.music.spotui.desktop.audio.karaoke.KaraokeMode
 import com.music.spotui.desktop.domain.model.AudioPipelineConfig
 import com.music.spotui.desktop.domain.model.LoudnessMode
 import com.music.spotui.desktop.domain.model.LoudnessTarget
@@ -438,6 +443,13 @@ fun AudioStudioScreen(container: AppContainer) {
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SpotifySwitch(
+                        checked = audio.automixEnabled,
+                        onCheckedChange = { v -> container.updateAudioConfig { it.copy(automixEnabled = v) } },
+                    )
+                    Text("Умный Automix (BPM)", color = palette.textPrimary, fontSize = 13.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SpotifySwitch(
                         checked = audio.mono,
                         onCheckedChange = { v -> container.updateAudioConfig { it.copy(mono = v) } },
                     )
@@ -481,6 +493,163 @@ fun AudioStudioScreen(container: AppContainer) {
                         },
                     )
                 }
+            }
+        }
+
+        // ---- 4. Устройство вывода звука ----
+        AudioOutputDeviceCard(container)
+
+        // ---- 5. AI-Караоке (ONNX MDX-Net) ----
+        KaraokeStudioCard(container)
+    }
+}
+
+@Composable
+private fun KaraokeStudioCard(container: AppContainer) {
+    val karaoke by container.karaokeState.collectAsState()
+    val palette = LocalSpotishitPalette.current
+    val vocalPct = (karaoke.vocalLevel * 100f).roundToInt()
+
+    StudioCard(
+        title = "AI-Караоке (ONNX MDX-Net)",
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    when (karaoke.mode) {
+                        KaraokeMode.AI -> "AI-стемы"
+                        KaraokeMode.PREPARING -> "Подготовка…"
+                        KaraokeMode.SIMPLE -> "Базовый"
+                        KaraokeMode.OFF -> "Выкл"
+                    },
+                    color = when (karaoke.mode) {
+                        KaraokeMode.AI -> palette.accent
+                        KaraokeMode.PREPARING, KaraokeMode.SIMPLE -> Color(0xFFF5A623)
+                        KaraokeMode.OFF -> palette.textSecondary
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                SpotifySwitch(
+                    checked = karaoke.isOn,
+                    onCheckedChange = { container.toggleKaraoke() },
+                )
+            }
+        },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (karaoke.modelInstalled) {
+                        "Модель UVR-MDX-NET 9482 (28 МБ) · Установлена"
+                    } else {
+                        "Модель UVR-MDX-NET 9482 (28 МБ) · Не загружена"
+                    },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary,
+                )
+                Text(
+                    text = karaoke.detail ?: if (karaoke.modelInstalled) {
+                        "Разделение вокала и минусовки выполняется локально на CPU через ONNX Runtime."
+                    } else {
+                        "Скачается автоматически при первом включении караоке (с проверкой SHA-256)."
+                    },
+                    fontSize = 12.sp,
+                    color = palette.textSecondary,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            if (karaoke.modelInstalled) {
+                SpotifyOutlinedPillButton(
+                    text = "Удалить модель",
+                    onClick = container::deleteKaraokeModel,
+                )
+            } else {
+                SpotifyOutlinedPillButton(
+                    text = if (karaoke.modelDownloading) "Загрузка…" else "Скачать модель",
+                    onClick = { if (!karaoke.modelDownloading) container.prefetchKaraokeModel() },
+                )
+            }
+        }
+        karaoke.progress?.let { frac ->
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(
+                progress = { frac.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                color = palette.accent,
+                trackColor = palette.surfaceSoft,
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Громкость вокала", color = palette.textSecondary, fontSize = 12.sp)
+            Text("$vocalPct%", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(4.dp))
+        SpotifySlimSlider(
+            value = karaoke.vocalLevel.coerceIn(0f, 1f),
+            onValueChange = container::setKaraokeVocalLevel,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AudioOutputDeviceCard(container: AppContainer) {
+    val settings by container.settingsRepository.settings.collectAsState()
+    val telemetry by container.audioTelemetry.collectAsState()
+    val palette = LocalSpotishitPalette.current
+    var devices by remember { mutableStateOf(container.listAudioOutputDevices()) }
+    val selectedDevice = settings.audio.outputDeviceName.trim()
+
+    StudioCard(
+        title = "Устройство вывода звука",
+        trailing = {
+            SpotifyOutlinedPillButton(
+                text = "Обновить",
+                onClick = {
+                    devices = container.listAudioOutputDevices()
+                    container.showToast("Найдено устройств вывода: ${devices.size}")
+                },
+            )
+        },
+    ) {
+        Text(
+            "Активный микшер: ${telemetry.outputDeviceName.ifBlank { "Системное по умолчанию" }}",
+            fontSize = 12.sp,
+            color = palette.textSecondary,
+        )
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SpotifyPillChip(
+                label = "Системное по умолчанию",
+                selected = selectedDevice.isEmpty(),
+                onClick = {
+                    container.updateAudioConfig { it.copy(outputDeviceName = "") }
+                    container.showToast("Вывод: системное устройство по умолчанию")
+                },
+            )
+            devices.forEach { deviceName ->
+                SpotifyPillChip(
+                    label = deviceName,
+                    selected = selectedDevice.equals(deviceName, ignoreCase = true),
+                    onClick = {
+                        container.updateAudioConfig { it.copy(outputDeviceName = deviceName) }
+                        container.showToast("Вывод переключён на: $deviceName")
+                    },
+                )
             }
         }
     }
