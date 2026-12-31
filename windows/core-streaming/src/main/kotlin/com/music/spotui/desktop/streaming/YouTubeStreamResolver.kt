@@ -15,6 +15,7 @@ import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.innertube.models.YouTubeClient
 import com.metrolist.innertube.models.response.PlayerResponse
+import com.music.spotui.desktop.domain.match.TrackMatchScorer
 import com.music.spotui.desktop.domain.model.AudioQualityTier
 import com.music.spotui.desktop.domain.model.Track
 import com.music.spotui.desktop.domain.ports.ResolvedStream
@@ -27,7 +28,6 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.text.Normalizer
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -453,15 +453,6 @@ class YouTubeStreamResolver(
         )
 
         private val ARTIST_SEP = Regex(",|&| feat\\.? | ft\\.? | with ", RegexOption.IGNORE_CASE)
-        private val BRACKETS = Regex("\\([^)]*\\)|\\[[^]]*]")
-        private val FEATURE_TAG = Regex("[(\\[]\\s*(feat|ft|featuring|with)\\.?\\s[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE)
-        private val TRAILING_EDITION = Regex(
-            "\\s+[-–—]\\s*(?:remaster(?:ed)?|official\\s*audio|official\\s*video|lyric\\s*video|radio\\s*edit|audio|lyrics|visualizer|hd|hq).*$",
-            RegexOption.IGNORE_CASE,
-        )
-        private val NON_WORD = Regex("[^\\p{L}\\p{N}]+")
-        private val ACCENTS = Regex("\\p{M}+")
-        private val PENALTY_WORDS = setOf("cover", "karaoke", "tribute", "reaction", "tutorial", "nightcore", "slowed", "8d", "remix")
 
         internal fun streamHeadersFor(client: YouTubeClient): Map<String, String> = mapOf(
             "User-Agent" to client.userAgent,
@@ -527,53 +518,17 @@ class YouTubeStreamResolver(
                 ?.first
         }
 
-        internal fun scoreCandidate(track: Track, candidate: SongItem): Double? {
-            val targetTitleWords = words(withoutBrackets(track.title))
-            val candTitleWords = words(withoutBrackets(candidate.title))
-            if (targetTitleWords.isEmpty() || candTitleWords.isEmpty()) return null
-
-            val sharedTitle = targetTitleWords.intersect(candTitleWords).size.toDouble()
-            val titleRatio = (sharedTitle / targetTitleWords.size) * 0.7 + (sharedTitle / candTitleWords.size) * 0.3
-            if (titleRatio < 0.35) return null
-
-            val targetArtistWords = words(track.artist)
-            val candArtistWords = words(
-                candidate.artists.joinToString(" ") { it.name } + " " + candidate.title
+        internal fun scoreCandidate(track: Track, candidate: SongItem): Double? =
+            TrackMatchScorer.score(
+                targetTitle = track.title,
+                targetArtist = track.artist,
+                targetDurationMs = track.durationMs,
+                candidateTitle = candidate.title,
+                candidateArtist = candidate.artists.joinToString(" ") { it.name },
+                candidateDurationMs = (candidate.duration ?: 0) * 1000L,
+                isOfficialAudio = !candidate.isVideoSong,
             )
-            val artistMatch = if (targetArtistWords.isEmpty()) 0.5 else {
-                targetArtistWords.intersect(candArtistWords).size.toDouble() / targetArtistWords.size
-            }
 
-            val candMs = (candidate.duration ?: 0) * 1000L
-            val durationScore = if (track.durationMs > 0 && candMs > 0) {
-                val diffSec = abs(candMs - track.durationMs) / 1000.0
-                when {
-                    diffSec <= 3.0 -> 1.0
-                    diffSec <= 8.0 -> 0.85
-                    diffSec <= 20.0 -> 0.55
-                    diffSec <= 45.0 -> 0.2
-                    else -> -0.35
-                }
-            } else 0.5
-
-            val targetAllWords = words(track.title)
-            val candAllWords = words(candidate.title + " " + candidate.artists.joinToString(" ") { it.name })
-            val badWordPenalty = PENALTY_WORDS.count { it in candAllWords && it !in targetAllWords } * 0.35
-            val atvBonus = if (!candidate.isVideoSong) 0.12 else 0.0
-
-            val total = titleRatio * 0.45 + artistMatch * 0.30 + durationScore * 0.25 + atvBonus - badWordPenalty
-            return total.takeIf { it >= 0.35 }
-        }
-
-        private fun withoutFeatures(title: String): String =
-            title.replace(FEATURE_TAG, " ").replace(Regex("\\s+"), " ").trim()
-
-        private fun withoutBrackets(title: String): String =
-            withoutFeatures(title).replace(BRACKETS, " ").replace(TRAILING_EDITION, "").replace(Regex("\\s+"), " ").trim()
-
-        private fun words(text: String): Set<String> {
-            val plain = Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD).replace(ACCENTS, "")
-            return plain.split(NON_WORD).filter { it.isNotBlank() }.toSet()
-        }
+        private fun withoutFeatures(title: String): String = TrackMatchScorer.withoutFeatures(title)
     }
 }

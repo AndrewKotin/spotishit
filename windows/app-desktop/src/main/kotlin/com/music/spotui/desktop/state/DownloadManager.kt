@@ -56,7 +56,7 @@ class DownloadManager(
     private val downloadsDir: File,
     private val scope: CoroutineScope,
     private val ffmpegPathProvider: () -> String,
-    private val streamResolverChain: suspend (Track, AudioQualityTier) -> ResolvedStream?,
+    private val streamResolverChain: suspend (Track, AudioQualityTier, Set<String>) -> ResolvedStream?,
     private val qualityProvider: () -> AudioQualityTier,
     private val onToast: (String) -> Unit = {},
 ) {
@@ -128,34 +128,56 @@ class DownloadManager(
 
     private suspend fun runDownload(track: Track) {
         updateTaskState(track.id, DownloadTaskState.Downloading)
-        val resolved = runCatching { streamResolverChain(track, qualityProvider()) }.getOrNull()
-        if (resolved == null) {
-            val msg = "No stream found for '${track.title}'"
-            updateTaskState(track.id, DownloadTaskState.Failed(msg))
-            onToast("Download failed: $msg")
-            return
-        }
-
         val baseName = "${sanitizeFileName(track.displayArtist)} - ${sanitizeFileName(track.title)}-${sha1Short(track.id)}"
         val finalFile = File(downloadsDir, "$baseName.m4a")
         val tmpFile = File(downloadsDir, "$baseName.tmp.m4a")
+        val failedProviders = LinkedHashSet<String>()
         var coverTmp: File? = null
 
         try {
             coverTmp = downloadTempArtwork(track.artworkUrl)
-            val okWithArt = if (coverTmp != null) {
-                runFfmpegMux(resolved, track, tmpFile, coverTmp)
-            } else {
-                false
-            }
-            val ok = if (okWithArt && tmpFile.isFile && tmpFile.length() > 1024L) {
-                true
-            } else {
+            var saved = false
+            var attemptedAny = false
+
+            repeat(3) {
+                val resolved = runCatching {
+                    streamResolverChain(track, qualityProvider(), failedProviders)
+                }.getOrNull() ?: return@repeat
+                attemptedAny = true
+
                 if (tmpFile.exists()) tmpFile.delete()
-                runFfmpegMux(resolved, track, tmpFile, coverFile = null)
+                val okWithArt = if (coverTmp != null) {
+                    runFfmpegMux(resolved, track, tmpFile, coverTmp)
+                } else {
+                    false
+                }
+                val ok = if (okWithArt && tmpFile.isFile && tmpFile.length() > 1024L) {
+                    true
+                } else {
+                    if (tmpFile.exists()) tmpFile.delete()
+                    runFfmpegMux(resolved, track, tmpFile, coverFile = null)
+                }
+
+                if (ok && tmpFile.isFile && tmpFile.length() > 1024L) {
+                    saved = true
+                    return@repeat
+                }
+
+                tmpFile.delete()
+                failedProviders.add(resolved.providerId)
+                if (!resolved.providerId.startsWith("builtin.") && !resolved.providerId.startsWith("server.")) {
+                    failedProviders.add("extension")
+                }
             }
 
-            if (!ok || !tmpFile.isFile || tmpFile.length() <= 1024L) {
+            if (!attemptedAny) {
+                val msg = "No stream found for '${track.title}'"
+                updateTaskState(track.id, DownloadTaskState.Failed(msg))
+                onToast("Download failed: $msg")
+                return
+            }
+
+            if (!saved || !tmpFile.isFile || tmpFile.length() <= 1024L) {
                 tmpFile.delete()
                 val msg = "FFmpeg failed to save '${track.title}'"
                 updateTaskState(track.id, DownloadTaskState.Failed(msg))

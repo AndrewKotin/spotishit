@@ -47,6 +47,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -618,6 +619,9 @@ fun SettingsScreen(
                 },
             )
         }
+
+        // Источники звука и параллельный поиск
+        AudioSourcesSettingsCard(container)
 
         // Нейроанализ музыки (Discogs-EffNet ONNX)
         AudioProfileSettingsCard(container)
@@ -1530,6 +1534,174 @@ private fun SkinPreviewCard(
                 color = skin.palette.textSecondary,
                 maxLines = 2,
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AudioSourcesSettingsCard(container: AppContainer) {
+    val palette = LocalSpotishitPalette.current
+    val settings by container.settingsRepository.settings.collectAsState()
+    val servicesState by container.streamingServices.state.collectAsState()
+    val ytDlpStatus by container.ytDlpBootstrap.status.collectAsState()
+    val probeResults by container.sourceProbeResults.collectAsState()
+    val probeRunning by container.sourceProbeRunning.collectAsState()
+    val sources = settings.audioSources
+
+    val personalConnected = listOf(
+        com.music.spotui.desktop.streaming.StreamingServiceId.JELLYFIN,
+        com.music.spotui.desktop.streaming.StreamingServiceId.SUBSONIC,
+        com.music.spotui.desktop.streaming.StreamingServiceId.PLEX,
+    ).filter { servicesState.isConnected(it) }.joinToString(", ") { it.displayName }
+
+    val scConnected = servicesState.isConnected(com.music.spotui.desktop.streaming.StreamingServiceId.SOUNDCLOUD)
+    val ymConnected = servicesState.isConnected(com.music.spotui.desktop.streaming.StreamingServiceId.YANDEX_MUSIC)
+
+    val ytDlpSubtitle = when (val st = ytDlpStatus) {
+        com.music.spotui.desktop.state.YtDlpStatus.Checking -> "Проверка наличия yt-dlp…"
+        is com.music.spotui.desktop.state.YtDlpStatus.Ready ->
+            "Готов (${st.version})${if (st.managed) " · встроенный" else " · из системы"}"
+        com.music.spotui.desktop.state.YtDlpStatus.Missing ->
+            "Не установлен — можно скачать в 1 клик ниже"
+        is com.music.spotui.desktop.state.YtDlpStatus.Downloading ->
+            if (st.totalMb > 0f) "Загрузка: %.1f / %.1f МБ".format(st.downloadedMb, st.totalMb)
+            else "Загрузка yt-dlp.exe…"
+        is com.music.spotui.desktop.state.YtDlpStatus.Error ->
+            "Ошибка: ${st.message}"
+    }
+
+    StudioCard(title = "Источники звука и параллельный поиск") {
+        SettingToggleRow(
+            title = "Параллельный поиск (first valid wins)",
+            subtitle = "Запускает открытые и облачные источники одновременно и отменяет остальные после первого найденного потока",
+            checked = sources.parallelDiscoveryEnabled,
+            onChange = { v -> container.updateSettings { it.copy(audioSources = it.audioSources.copy(parallelDiscoveryEnabled = v)) } },
+        )
+        SettingToggleRow(
+            title = "Приоритет Lossless",
+            subtitle = "При выборе Lossless ждёт до 1,5 с FLAC-источник (Archive.org / Яндекс FLAC), даже если lossy ответил быстрее",
+            checked = sources.preferLosslessSources,
+            onChange = { v -> container.updateSettings { it.copy(audioSources = it.audioSources.copy(preferLosslessSources = v)) } },
+        )
+        SettingToggleRow(
+            title = "Личные медиасерверы (приоритет)",
+            subtitle = if (personalConnected.isNotBlank()) "Подключено: $personalConnected (lossless в приоритете)" else "Не подключены — настройте Jellyfin, Subsonic или Plex в «Стриминговые сервисы»",
+            checked = sources.personalServersEnabled,
+            onChange = { v -> container.updateSettings { it.copy(audioSources = it.audioSources.copy(personalServersEnabled = v)) } },
+        )
+        SettingToggleRow(
+            title = "Расширения Orpheon",
+            subtitle = "Пользовательские JS-плагины аудиопотоков (приоритет выше встроенных)",
+            checked = sources.orpheonEnabled,
+            onChange = { v -> container.updateSettings { it.copy(audioSources = it.audioSources.copy(orpheonEnabled = v)) } },
+        )
+        SettingToggleRow(
+            title = "YouTube / YouTube Music",
+            subtitle = "Встроенный InnerTube-резолвер (4-ступенчатый поиск + автоперебор клиентов)",
+            checked = sources.youtubeEnabled,
+            onChange = { v -> container.updateSettings { it.copy(audioSources = it.audioSources.copy(youtubeEnabled = v)) } },
+        )
+        SettingToggleRow(
+            title = "Яндекс Музыка",
+            subtitle = if (ymConnected) "Подключена — официальный API (аккаунт и любимые треки)" else "Войдите в Яндекс Музыку в разделе «Стриминговые сервисы»",
+            checked = sources.yandexMusicEnabled,
+            onChange = { v -> container.updateSettings { it.copy(audioSources = it.audioSources.copy(yandexMusicEnabled = v)) } },
+        )
+        SettingToggleRow(
+            title = "SoundCloud",
+            subtitle = if (scConnected) "Подключён — только полные треки (без 30-с превью)" else "Войдите в SoundCloud в разделе «Стриминговые сервисы»",
+            checked = sources.soundcloudEnabled,
+            onChange = { v -> container.updateSettings { it.copy(audioSources = it.audioSources.copy(soundcloudEnabled = v)) } },
+        )
+        SettingToggleRow(
+            title = "Audius",
+            subtitle = "Открытый официальный API (до 320 kbps, без авторизации)",
+            checked = sources.audiusEnabled,
+            onChange = { v -> container.updateSettings { it.copy(audioSources = it.audioSources.copy(audiusEnabled = v)) } },
+        )
+        SettingToggleRow(
+            title = "Internet Archive (CC)",
+            subtitle = "Только открытые лицензии Creative Commons (CC0 / CC BY / CC BY-SA)",
+            checked = sources.internetArchiveEnabled,
+            onChange = { v -> container.updateSettings { it.copy(audioSources = it.audioSources.copy(internetArchiveEnabled = v)) } },
+        )
+        SettingToggleRow(
+            title = "Резерв yt-dlp",
+            subtitle = ytDlpSubtitle,
+            checked = sources.ytDlpFallbackEnabled,
+            onChange = { v -> container.updateSettings { it.copy(audioSources = it.audioSources.copy(ytDlpFallbackEnabled = v)) } },
+        )
+
+        if (ytDlpStatus is com.music.spotui.desktop.state.YtDlpStatus.Downloading) {
+            val dl = ytDlpStatus as com.music.spotui.desktop.state.YtDlpStatus.Downloading
+            LinearProgressIndicator(
+                progress = { dl.progress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                color = palette.accent,
+                trackColor = Color(0xFF3A3A3A),
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (val st = ytDlpStatus) {
+                is com.music.spotui.desktop.state.YtDlpStatus.Ready -> {
+                    if (st.managed) {
+                        SpotifyOutlinedPillButton(
+                            text = "Удалить yt-dlp",
+                            onClick = container.ytDlpBootstrap::deleteManagedBinary,
+                        )
+                    }
+                }
+                is com.music.spotui.desktop.state.YtDlpStatus.Downloading -> {
+                    SpotifyOutlinedPillButton(text = "Загрузка yt-dlp…", onClick = {})
+                }
+                else -> {
+                    SpotifyPrimaryPillButton(
+                        text = "Скачать yt-dlp",
+                        onClick = container.ytDlpBootstrap::startDownloadAndInstall,
+                    )
+                }
+            }
+            SpotifyOutlinedPillButton(
+                text = if (probeRunning) "Проверка…" else "Проверить источники",
+                onClick = { if (!probeRunning) container.runAudioSourceDiagnostics() },
+            )
+        }
+
+        if (probeResults.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                probeResults.forEach { r ->
+                    val (bg, fg, label) = when (r.status) {
+                        com.music.spotui.desktop.streaming.ProbeStatus.OK ->
+                            Triple(Color(0x261ED760), Color(0xFF6EF59E), "${r.name} · ${r.latencyMs} мс")
+                        com.music.spotui.desktop.streaming.ProbeStatus.ERROR ->
+                            Triple(Color(0x26EF4444), Color(0xFFFFA5A5), "${r.name} · ${r.detail.ifBlank { "Ошибка" }}")
+                        com.music.spotui.desktop.streaming.ProbeStatus.NOT_CONNECTED ->
+                            Triple(Color(0x22808080), palette.textSecondary, "${r.name} · ${r.detail}")
+                        com.music.spotui.desktop.streaming.ProbeStatus.DISABLED ->
+                            Triple(Color(0x18606060), palette.textSecondary.copy(alpha = 0.7f), "${r.name} · Выкл")
+                    }
+                    Text(
+                        text = label,
+                        color = fg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(bg)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
         }
     }
 }

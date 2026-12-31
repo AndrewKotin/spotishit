@@ -66,6 +66,10 @@ enum class BrowserLoginProfile(
         displayName = "SoundCloud",
         loginUrl = "https://soundcloud.com/signin",
     ),
+    YANDEX_MUSIC(
+        displayName = "Яндекс Музыка",
+        loginUrl = "https://music.yandex.ru/",
+    ),
 }
 
 /**
@@ -305,6 +309,7 @@ object BrowserSessionLoginHelper {
             BrowserLoginProfile.TIDAL -> "tidal.com"
             BrowserLoginProfile.DEEZER -> "deezer.com"
             BrowserLoginProfile.SOUNDCLOUD -> "soundcloud.com"
+            BrowserLoginProfile.YANDEX_MUSIC -> "yandex.ru"
         }
         for (elem in cookies) {
             val c = elem.jsonObject
@@ -344,6 +349,12 @@ object BrowserSessionLoginHelper {
                 val authCookie = listOf("token", "tidal_session", "oAuthToken", "_tidal_session")
                     .firstOrNull { !collected[it].isNullOrBlank() && collected[it]!!.length >= 10 }
                 if (authCookie != null) {
+                    collected.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                } else null
+            }
+            BrowserLoginProfile.YANDEX_MUSIC -> {
+                val sid = collected["Session_id"]?.takeIf { it.length >= 15 } ?: return null
+                if (sid.isNotBlank()) {
                     collected.entries.joinToString("; ") { "${it.key}=${it.value}" }
                 } else null
             }

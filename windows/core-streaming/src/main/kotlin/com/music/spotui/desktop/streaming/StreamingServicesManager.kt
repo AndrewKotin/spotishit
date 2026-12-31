@@ -56,6 +56,7 @@ enum class StreamingServiceId(val displayName: String) {
     PLEX("Plex"),
     SUBSONIC("Subsonic"),
     SOUNDCLOUD("SoundCloud"),
+    YANDEX_MUSIC("Яндекс Музыка"),
 }
 
 @Serializable
@@ -185,6 +186,80 @@ class StreamingServicesManager(
         return Result.success(session)
     }
 
+    suspend fun connectYandexMusic(
+        tokenOrCookie: String,
+        apiBaseUrl: String = "https://api.music.yandex.net",
+    ): Result<StoredServiceSession> = withContext(Dispatchers.IO) {
+        val raw = tokenOrCookie.trim()
+        if (raw.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Вставьте OAuth-токен или ссылку авторизации Яндекс Музыки"))
+        }
+        val tokenFromUrl = Regex("""access_token=([^&\s#]+)""").find(raw)?.groupValues?.get(1)?.trim()
+        val isCookie = tokenFromUrl == null && (raw.contains("Session_id=") || raw.contains(";"))
+        val oauthToken = when {
+            tokenFromUrl != null -> tokenFromUrl
+            !isCookie -> raw
+            else -> ""
+        }
+        val cookieHeader = if (isCookie) raw else ""
+
+        setBusy(StreamingServiceId.YANDEX_MUSIC, "Проверка аккаунта Яндекс Музыки…")
+        try {
+            val reqBuilder = Request.Builder()
+                .url("${apiBaseUrl.trimEnd('/')}/account/status")
+                .header("Accept", "application/json")
+                .header("User-Agent", "SpotishitDesktop/1.4")
+                .get()
+            if (oauthToken.isNotBlank()) {
+                reqBuilder.header("Authorization", "OAuth $oauthToken")
+            } else {
+                reqBuilder.header("Cookie", cookieHeader)
+            }
+
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val errMsg = if (resp.code == 401 || resp.code == 403) {
+                        "Яндекс Музыка отклонила токен (HTTP ${resp.code})"
+                    } else {
+                        "Яндекс Музыка вернула HTTP ${resp.code}"
+                    }
+                    setError(errMsg)
+                    return@withContext Result.failure(IllegalStateException(errMsg))
+                }
+                val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                val account = (root?.get("result") as? JsonObject)?.get("account") as? JsonObject
+                val uid = account?.str("uid").orEmpty()
+                val login = account?.str("login")?.ifBlank { null }
+                    ?: account?.str("displayName")?.ifBlank { null }
+                    ?: "Яндекс Музыка"
+                if (oauthToken.isBlank() && uid.isBlank()) {
+                    val errMsg = "Не удалось получить профиль Яндекс Музыки по cookie"
+                    setError(errMsg)
+                    return@withContext Result.failure(IllegalStateException(errMsg))
+                }
+                val session = StoredServiceSession(
+                    service = StreamingServiceId.YANDEX_MUSIC,
+                    accountLabel = login,
+                    serverUrl = apiBaseUrl.trimEnd('/'),
+                    token = oauthToken,
+                    userId = uid,
+                    cookieHeader = cookieHeader,
+                    connectedAtMs = System.currentTimeMillis(),
+                )
+                saveSession(session)
+                onToast("Яндекс Музыка подключена ($login)")
+                Result.success(session)
+            }
+        } catch (ce: CancellationException) {
+            setBusy(null, "")
+            throw ce
+        } catch (t: Throwable) {
+            setError(t.message ?: "Ошибка подключения к Яндекс Музыке")
+            Result.failure(t)
+        }
+    }
+
     suspend fun connectJellyfin(
         serverUrl: String,
         username: String,
@@ -206,7 +281,7 @@ class StreamingServicesManager(
                 .url("$base/Users/AuthenticateByName")
                 .header(
                     "Authorization",
-                    """MediaBrowser Client="Spotishit", Device="Desktop", DeviceId="spotishit-win", Version="1.3.0"""",
+                    """MediaBrowser Client="Spotishit", Device="Desktop", DeviceId="spotishit-win", Version="1.4.0"""",
                 )
                 .header("Accept", "application/json")
                 .post(payload.toRequestBody(JSON_MEDIA))
@@ -256,7 +331,7 @@ class StreamingServicesManager(
     ): Result<StoredServiceSession> = withContext(Dispatchers.IO) {
         val base = normalizeServerUrl(serverUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("Укажите корректный адрес сервера Jellyfin"))
-        val authHeader = """MediaBrowser Client="Spotishit", Device="Desktop", DeviceId="spotishit-win", Version="1.3.0""""
+        val authHeader = """MediaBrowser Client="Spotishit", Device="Desktop", DeviceId="spotishit-win", Version="1.4.0""""
         setBusy(StreamingServiceId.JELLYFIN, "Получение кода Quick Connect…")
         try {
             val initReq = Request.Builder()

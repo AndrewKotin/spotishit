@@ -112,6 +112,7 @@ fun StreamingServicesScreen(
 
     var activeLoginJob by remember { mutableStateOf<Job?>(null) }
     var serverDialogService by remember { mutableStateOf<StreamingServiceId?>(null) }
+    var showYandexDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose { activeLoginJob?.cancel() }
@@ -147,6 +148,11 @@ fun StreamingServicesScreen(
                         val ytRes = container.streamingServices.connectYouTubeMusic(captured)
                         if (ytRes.isFailure) {
                             container.streamingServices.setError(ytRes.exceptionOrNull()?.message)
+                        }
+                    } else if (service == StreamingServiceId.YANDEX_MUSIC) {
+                        val ymRes = container.streamingServices.connectYandexMusic(captured)
+                        if (ymRes.isFailure) {
+                            container.streamingServices.setError(ymRes.exceptionOrNull()?.message)
                         }
                     } else {
                         val webRes = container.streamingServices.connectWebService(service, captured)
@@ -218,6 +224,7 @@ fun StreamingServicesScreen(
             ServiceCardSpec(StreamingServiceId.PLEX, "Plex", Icons.Default.Podcasts, Color(0xFFE5A00D)),
             ServiceCardSpec(StreamingServiceId.SUBSONIC, "Subsonic", Icons.Default.Storage, Color(0xFFFF8C42)),
             ServiceCardSpec(StreamingServiceId.SOUNDCLOUD, "SoundCloud", Icons.Default.GraphicEq, Color(0xFFFF5500)),
+            ServiceCardSpec(StreamingServiceId.YANDEX_MUSIC, "Яндекс Музыка", Icons.Default.MusicNote, Color(0xFFFFCC00)),
             ServiceCardSpec(null, "Офлайн", Icons.Default.CloudOff, palette.accent),
         )
     }
@@ -354,6 +361,7 @@ fun StreamingServicesScreen(
                     StreamingServiceId.TIDAL -> BrowserLoginProfile.TIDAL.loginUrl
                     StreamingServiceId.DEEZER -> BrowserLoginProfile.DEEZER.loginUrl
                     StreamingServiceId.SOUNDCLOUD -> BrowserLoginProfile.SOUNDCLOUD.loginUrl
+                    StreamingServiceId.YANDEX_MUSIC -> "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
                     StreamingServiceId.PLEX -> "https://app.plex.tv/auth"
                     else -> null
                 }
@@ -463,6 +471,7 @@ fun StreamingServicesScreen(
                                         startBrowserLogin(StreamingServiceId.DEEZER, BrowserLoginProfile.DEEZER)
                                     StreamingServiceId.SOUNDCLOUD ->
                                         startBrowserLogin(StreamingServiceId.SOUNDCLOUD, BrowserLoginProfile.SOUNDCLOUD)
+                                    StreamingServiceId.YANDEX_MUSIC -> showYandexDialog = true
                                     StreamingServiceId.PLEX -> startPlexLogin()
                                     StreamingServiceId.JELLYFIN -> serverDialogService = StreamingServiceId.JELLYFIN
                                     StreamingServiceId.SUBSONIC -> serverDialogService = StreamingServiceId.SUBSONIC
@@ -514,6 +523,23 @@ fun StreamingServicesScreen(
     }
 
     val activeServerDialog = serverDialogService
+    if (showYandexDialog) {
+        YandexMusicLoginDialog(
+            busy = servicesState.busyService == StreamingServiceId.YANDEX_MUSIC,
+            error = servicesState.lastError,
+            onDismiss = { showYandexDialog = false },
+            onBrowserLogin = {
+                showYandexDialog = false
+                startBrowserLogin(StreamingServiceId.YANDEX_MUSIC, BrowserLoginProfile.YANDEX_MUSIC)
+            },
+            onSubmit = { tokenOrCookie ->
+                container.scope.launch {
+                    val res = container.streamingServices.connectYandexMusic(tokenOrCookie)
+                    if (res.isSuccess) showYandexDialog = false
+                }
+            },
+        )
+    }
     if (activeServerDialog != null) {
         SelfHostedLoginDialog(
             service = activeServerDialog,
@@ -738,6 +764,71 @@ private fun SelfHostedLoginDialog(
                     onClick = { onSubmit(serverUrl, username, password) },
                 )
             }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Отмена", color = palette.textSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun YandexMusicLoginDialog(
+    busy: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onBrowserLogin: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    val palette = LocalSpotishitPalette.current
+    var input by remember { mutableStateOf("") }
+    val oauthUrl = "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surfaceRaised,
+        shape = RoundedCornerShape(14.dp),
+        title = {
+            Text("Подключение Яндекс Музыки", color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Откройте страницу OAuth в браузере, подтвердите доступ и вставьте итоговый URL (или токен) ниже. Либо войдите через окно браузера.",
+                    color = palette.textSecondary,
+                    fontSize = 12.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SpotifyPillChip(
+                        label = "Открыть OAuth",
+                        selected = true,
+                        onClick = { BrowserSessionLoginHelper.openInDefaultBrowser(oauthUrl) },
+                    )
+                    SpotifyPillChip(
+                        label = "Войти в окне браузера",
+                        selected = false,
+                        onClick = onBrowserLogin,
+                    )
+                }
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("URL с access_token=... или OAuth-токен") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().trackTextInputFocus(),
+                )
+                if (!error.isNullOrBlank()) {
+                    Text(error, color = palette.highlight, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            SpotifyPrimaryPillButton(
+                text = if (busy) "Проверка…" else "Подключить",
+                enabled = !busy && input.isNotBlank(),
+                onClick = { onSubmit(input) },
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {

@@ -10,7 +10,7 @@ A modern Jetpack Compose & Compose Multiplatform interface, a gapless playback e
 word-synced lyrics and a sandboxed extension host, all in one open-source app.
 
 [![Download](https://img.shields.io/badge/Download-obeliskbots.us-e5484d?style=for-the-badge&logo=android&logoColor=white)](https://obeliskbots.us/spotishit)
-[![Windows Release](https://img.shields.io/badge/Windows%20x64-Portable%20v1.0.0-1ed760?style=for-the-badge&logo=windows&logoColor=black)](https://github.com/AndrewKotin/spotishit/releases)
+[![Windows Release](https://img.shields.io/badge/Windows%20x64-Portable%20v1.4.0-1ed760?style=for-the-badge&logo=windows&logoColor=black)](https://github.com/AndrewKotin/spotishit/releases)
 
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)
 ![Android 8+](https://img.shields.io/badge/Android-8%2B-3ddc84?logo=android&logoColor=white)
@@ -128,7 +128,9 @@ GitHub does not host release builds. To use your own build, see
 ### Windows Desktop (`windows/`)
 A native Compose Multiplatform (Material 3) desktop player sharing Spotishit's core DNA and catalog modules:
 - **Gapless + DJ crossfade float-PCM engine**, 10-band parametric EQ, 16 presets, all **24 effect scenes**, real-time **Speed & Pitch** (Catmull-Rom varispeed + stereo WSOLA), ITU-R BS.1770 LUFS levelling, and soft Peak Limiter.
-- **Spotify catalog & account sync** (1-click clipboard `sp_dc` detection, plus `cURL`, JSON, `cookies.txt`, and raw token support), built-in YouTube Music streaming fallback, local FLAC/MP3/OGG/WAV/M4A library, Smart Cache, and **Offline `.m4a` Downloads** with tags and artwork via FFmpeg.
+- **Parallel multi-source discovery & libraries**: Jellyfin, Subsonic/Navidrome, Plex (with automatic PMS endpoint discovery), Orpheon JS extensions, **Yandex Music** (official API + OAuth), **SoundCloud** (full tracks only), **Audius** (320 kbps open API), **Internet Archive** (strict CC0/CC BY/CC BY-SA), YouTube / YT Music InnerTube, and one-click `yt-dlp` fallback, plus optional lossless-first race, live source diagnostics, and Deezer/iTunes/MusicBrainz metadata enrichment.
+- **«Моя волна» + neural Audio Profile (`discogs-effnet-1-v1` ONNX)**: behavioral recommendation engine, 7 mood presets, Camelot key affinity, borderless continuous fluid wave hero, Winamp `.wsz` skin import, and Google Drive sync.
+- **Spotify catalog & account sync** (unified browser sign-in hub + 1-click clipboard `sp_dc` detection), local FLAC/MP3/OGG/WAV/M4A library, **Media Servers & External Services** library tabs (Jellyfin, Subsonic, Plex, Yandex Music, Deezer, Tidal, Apple Music), Smart Cache, and **Offline `.m4a` Downloads** with tags, artwork, and multi-source fallback via FFmpeg.
 - **Word-synced lyrics** racing **LyricsPlus**, **BetterLyrics**, **PaxSenix (Apple Music TTML)**, **NetEase YRC**, Spotify native lyrics, and **LRCLIB**, plus an animated cover-colored mesh backdrop (`AdaptiveMeshBackdrop`), translations, and live timing offset (`-250 / +250 ms`).
 - **Native Windows 10/11 integration**: WinRT **SMTC** media widget (cover art, metadata, and transport controls in the volume overlay / lock screen), System Tray, global hardware media keys, native Win32 file/folder dialogs, and DWM dark title bar.
 - **Orpheon JS extensions** (Mozilla Rhino 1.8.1) with GitHub / GitLab / Codeberg / `.zip` URL installer, **Last.fm & ListenBrainz scrobbling** with offline retry queue, and a local **Listening Stats** screen.

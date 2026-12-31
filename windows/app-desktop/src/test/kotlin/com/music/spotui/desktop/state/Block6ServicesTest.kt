@@ -108,6 +108,11 @@ class Block6ServicesTest {
 
         val amJson = """{"result":{"cookies":[{"name":"media-user-token","value":"apple-token-12345678","domain":".music.apple.com"}]}}"""
         assertEquals("media-user-token=apple-token-12345678", BrowserSessionLoginHelper.parseSessionFromCdpResponse(BrowserLoginProfile.APPLE_MUSIC, amJson))
+
+        val ymJson = """{"result":{"cookies":[{"name":"Session_id","value":"3:1234567890.5.0.1234567890","domain":".yandex.ru"},{"name":"yandex_login","value":"user","domain":".yandex.ru"}]}}"""
+        val ym = BrowserSessionLoginHelper.parseSessionFromCdpResponse(BrowserLoginProfile.YANDEX_MUSIC, ymJson)
+        assertNotNull(ym)
+        assertTrue(ym!!.contains("Session_id=3:1234567890"))
     }
 
     @Test

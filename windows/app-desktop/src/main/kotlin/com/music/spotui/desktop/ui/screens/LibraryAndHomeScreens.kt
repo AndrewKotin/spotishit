@@ -569,7 +569,19 @@ fun LibraryScreen(
     val spotifyArtists by container.spotifyArtists.collectAsState()
     val spotifyPlaylists by container.spotifyPlaylists.collectAsState()
     val playlists by container.libraryRepository.playlists.collectAsState()
+    val externalLib by container.externalLibrary.collectAsState()
+    val servicesState by container.streamingServices.state.collectAsState()
     val palette = LocalSpotishitPalette.current
+
+    val hasPersonalServers = servicesState.isConnected(com.music.spotui.desktop.streaming.StreamingServiceId.JELLYFIN) ||
+        servicesState.isConnected(com.music.spotui.desktop.streaming.StreamingServiceId.SUBSONIC) ||
+        servicesState.isConnected(com.music.spotui.desktop.streaming.StreamingServiceId.PLEX) ||
+        externalLib.personalServerTracks.isNotEmpty()
+    val hasExternalServices = servicesState.isConnected(com.music.spotui.desktop.streaming.StreamingServiceId.YANDEX_MUSIC) ||
+        servicesState.isConnected(com.music.spotui.desktop.streaming.StreamingServiceId.DEEZER) ||
+        servicesState.isConnected(com.music.spotui.desktop.streaming.StreamingServiceId.TIDAL) ||
+        servicesState.isConnected(com.music.spotui.desktop.streaming.StreamingServiceId.APPLE_MUSIC) ||
+        externalLib.serviceTracks.isNotEmpty()
 
     var query by remember { mutableStateOf("") }
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
@@ -587,11 +599,13 @@ fun LibraryScreen(
     val activeSourceTracks = when (libTab) {
         1 -> spotifyLiked
         4 -> downloadedTracks
+        6 -> externalLib.personalServerTracks
+        7 -> externalLib.serviceTracks
         else -> localTracks
     }
     val filtered = remember(activeSourceTracks, query, filter, libTab) {
         activeSourceTracks.filter { t ->
-            val matchesFilter = if (libTab == 1 || libTab == 4) true else when (filter) {
+            val matchesFilter = if (libTab in listOf(1, 4, 6, 7)) true else when (filter) {
                 LibraryFilter.ALL -> true
                 LibraryFilter.LIKED -> t.liked
                 LibraryFilter.LOSSLESS -> t.lossless
@@ -653,7 +667,7 @@ fun LibraryScreen(
                     Text(subtitleText, fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f))
                 }
             }
-            if ((libTab == 0 || libTab == 1 || libTab == 4) && filtered.isNotEmpty()) {
+            if (libTab in listOf(0, 1, 4, 6, 7) && filtered.isNotEmpty()) {
                 SpotifyPlayFab(
                     isPlaying = false,
                     size = 52.dp,
@@ -688,6 +702,20 @@ fun LibraryScreen(
                     SpotifyPillChip(label = "Исполнители (${spotifyArtists.size})", selected = libTab == 3, onClick = { libTab = 3 })
                 }
                 SpotifyPillChip(label = "Плейлисты ($totalPlaylistsCount)", selected = libTab == 5, onClick = { libTab = 5 })
+                if (hasPersonalServers) {
+                    SpotifyPillChip(
+                        label = "Медиасерверы (${externalLib.personalServerTracks.size})",
+                        selected = libTab == 6,
+                        onClick = { libTab = 6 },
+                    )
+                }
+                if (hasExternalServices) {
+                    SpotifyPillChip(
+                        label = "Сервисы (${externalLib.serviceTracks.size})",
+                        selected = libTab == 7,
+                        onClick = { libTab = 7 },
+                    )
+                }
             }
 
             when (libTab) {
@@ -821,16 +849,43 @@ fun LibraryScreen(
                                     onClick = { filter = f },
                                 )
                             }
+                        } else if (libTab == 6 || libTab == 7) {
+                            val srcs = if (libTab == 6) externalLib.personalServerSources else externalLib.serviceSources
+                            if (srcs.isNotEmpty()) {
+                                Text(
+                                    text = srcs.joinToString(" · "),
+                                    color = palette.textSecondary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                            SpotifyOutlinedPillButton(
+                                text = if (externalLib.loading) "Обновление…" else "Обновить",
+                                onClick = { if (!externalLib.loading) container.refreshExternalLibrary() },
+                            )
                         }
                     }
-                    TrackTable(
-                        tracks = filtered,
-                        container = container,
-                        playlists = playlists,
-                        contextTitle = title,
-                        onOpenArtist = onOpenArtist,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if ((libTab == 6 || libTab == 7) && filtered.isEmpty()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (externalLib.loading) {
+                                    "Загрузка треков из подключённых источников…"
+                                } else {
+                                    "Пока нет треков. Проверьте подключение в «Стриминговые сервисы» и нажмите «Обновить»."
+                                },
+                                color = palette.textSecondary,
+                                fontSize = 14.sp,
+                            )
+                        }
+                    } else {
+                        TrackTable(
+                            tracks = filtered,
+                            container = container,
+                            playlists = playlists,
+                            contextTitle = title,
+                            onOpenArtist = onOpenArtist,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     if (libTab == 1 && spotifyLikedHasMore) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),

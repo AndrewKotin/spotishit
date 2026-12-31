@@ -47,6 +47,11 @@ class Wave3FeaturesTest {
         assertEquals(PlayerBackdropStyle.ADAPTIVE_MESH, decoded.playerBackdropStyle)
         assertFalse(decoded.offlineMode)
         assertEquals("", decoded.audio.outputDeviceName)
+        assertTrue(decoded.audioSources.parallelDiscoveryEnabled)
+        assertTrue(decoded.audioSources.personalServersEnabled)
+        assertTrue(decoded.audioSources.audiusEnabled)
+        assertTrue(decoded.audioSources.internetArchiveEnabled)
+        assertTrue(decoded.audioSources.ytDlpFallbackEnabled)
     }
 
     @Test

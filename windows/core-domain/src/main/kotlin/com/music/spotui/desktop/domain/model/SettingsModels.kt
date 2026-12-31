@@ -66,6 +66,20 @@ data class LyricsSourceSettings(
 )
 
 @Serializable
+data class AudioSourceSettings(
+    val personalServersEnabled: Boolean = true,
+    val orpheonEnabled: Boolean = true,
+    val youtubeEnabled: Boolean = true,
+    val yandexMusicEnabled: Boolean = true,
+    val soundcloudEnabled: Boolean = true,
+    val audiusEnabled: Boolean = true,
+    val internetArchiveEnabled: Boolean = true,
+    val ytDlpFallbackEnabled: Boolean = true,
+    val parallelDiscoveryEnabled: Boolean = true,
+    val preferLosslessSources: Boolean = false,
+)
+
+@Serializable
 data class AppSettings(
     val themePreset: ThemePreset = ThemePreset.SPOTIFY_DARK,
     val lookStyle: LookStyle = LookStyle.CLASSIC,
@@ -91,5 +105,6 @@ data class AppSettings(
     val manualProxyUrl: String = "",
     val lyricsFontScale: Float = 1.0f,
     val lyricsSources: LyricsSourceSettings = LyricsSourceSettings(),
+    val audioSources: AudioSourceSettings = AudioSourceSettings(),
     val audio: AudioPipelineConfig = AudioPipelineConfig(),
 )

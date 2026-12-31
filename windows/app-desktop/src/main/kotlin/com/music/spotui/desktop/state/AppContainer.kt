@@ -66,10 +66,23 @@ import com.music.spotui.desktop.platform.DesktopPlatformCallbacks
 import com.music.spotui.desktop.platform.MediaKeyAction
 import com.music.spotui.desktop.platform.NoOpDesktopPlatform
 import com.music.spotui.desktop.platform.windows.WindowsDesktopPlatform
+import com.music.spotui.desktop.streaming.AudioSourceDiagnostics
+import com.music.spotui.desktop.streaming.AudioSourceProbeResult
+import com.music.spotui.desktop.streaming.AudiusStreamResolver
 import com.music.spotui.desktop.streaming.BestPartService
+import com.music.spotui.desktop.streaming.CatalogMetadataEnricher
+import com.music.spotui.desktop.streaming.ConnectedLibraryService
 import com.music.spotui.desktop.streaming.DriveCloudSong
+import com.music.spotui.desktop.streaming.ExternalLibrarySnapshot
 import com.music.spotui.desktop.streaming.GoogleDriveSyncManager
+import com.music.spotui.desktop.streaming.InternetArchiveStreamResolver
+import com.music.spotui.desktop.streaming.MultiSourceStreamResolver
+import com.music.spotui.desktop.streaming.PersonalServerStreamResolver
+import com.music.spotui.desktop.streaming.SoundCloudStreamResolver
+import com.music.spotui.desktop.streaming.StreamingServiceId
 import com.music.spotui.desktop.streaming.StreamingServicesManager
+import com.music.spotui.desktop.streaming.YandexMusicStreamResolver
+import com.music.spotui.desktop.streaming.YtDlpFallbackResolver
 import com.music.spotui.desktop.theme.SkinManager
 import com.music.spotui.desktop.streaming.LibriVoxBook
 import com.music.spotui.desktop.streaming.LibriVoxService
@@ -191,6 +204,82 @@ class AppContainer(
     val youtubeResolver = YouTubeStreamResolver(
         videoMapFile = File(appDataDir, "cache/yt-video-map.json"),
     )
+    val personalServerResolver = PersonalServerStreamResolver()
+    val audiusResolver = AudiusStreamResolver()
+    val soundCloudResolver = SoundCloudStreamResolver()
+    val yandexMusicResolver = YandexMusicStreamResolver()
+    val internetArchiveResolver = InternetArchiveStreamResolver()
+    val ytDlpResolver = YtDlpFallbackResolver(managedBinDir = File(appDataDir, "bin"))
+    val ytDlpBootstrap = YtDlpBootstrapManager(
+        appDataDir = appDataDir,
+        scope = scope,
+        resolver = ytDlpResolver,
+        onToast = ::showToast,
+    )
+    val multiSourceResolver = MultiSourceStreamResolver(
+        personalServerResolver = personalServerResolver,
+        youtubeResolver = youtubeResolver,
+        soundCloudResolver = soundCloudResolver,
+        audiusResolver = audiusResolver,
+        internetArchiveResolver = internetArchiveResolver,
+        ytDlpResolver = ytDlpResolver,
+        yandexMusicResolver = yandexMusicResolver,
+    )
+    val sourceDiagnostics = AudioSourceDiagnostics(
+        personalServerResolver = personalServerResolver,
+        ytDlpResolver = ytDlpResolver,
+    )
+    val connectedLibrary = ConnectedLibraryService(
+        personalServerResolver = personalServerResolver,
+        yandexMusicResolver = yandexMusicResolver,
+    )
+    val metadataEnricher = CatalogMetadataEnricher()
+
+    private val _sourceProbeResults = MutableStateFlow<List<AudioSourceProbeResult>>(emptyList())
+    val sourceProbeResults: StateFlow<List<AudioSourceProbeResult>> = _sourceProbeResults.asStateFlow()
+
+    private val _sourceProbeRunning = MutableStateFlow(false)
+    val sourceProbeRunning: StateFlow<Boolean> = _sourceProbeRunning.asStateFlow()
+
+    private val _externalLibrary = MutableStateFlow(ExternalLibrarySnapshot())
+    val externalLibrary: StateFlow<ExternalLibrarySnapshot> = _externalLibrary.asStateFlow()
+
+    private var externalLibSyncJob: Job? = null
+
+    fun isYtDlpAvailable(): Boolean = ytDlpResolver.isAvailable()
+
+    fun runAudioSourceDiagnostics() {
+        if (_sourceProbeRunning.value) return
+        scope.launch {
+            _sourceProbeRunning.value = true
+            try {
+                val results = sourceDiagnostics.probeAll(
+                    settings = settingsRepository.settings.value.audioSources,
+                    sessions = streamingServices.state.value.sessions,
+                )
+                _sourceProbeResults.value = results
+            } finally {
+                _sourceProbeRunning.value = false
+            }
+        }
+    }
+
+    fun refreshExternalLibrary() {
+        externalLibSyncJob?.cancel()
+        val sessions = streamingServices.state.value.sessions
+        if (sessions.isEmpty()) {
+            _externalLibrary.value = ExternalLibrarySnapshot()
+            return
+        }
+        externalLibSyncJob = scope.launch {
+            _externalLibrary.value = _externalLibrary.value.copy(loading = true, error = null)
+            val snap = runCatching { connectedLibrary.syncAll(sessions) }
+                .getOrElse { err ->
+                    _externalLibrary.value.copy(loading = false, error = err.message ?: "Ошибка синхронизации")
+                }
+            _externalLibrary.value = snap
+        }
+    }
     val musicVideoPlayer = MusicVideoPlayer(
         scope = scope,
         resolver = youtubeResolver,
@@ -283,7 +372,7 @@ class AppContainer(
         downloadsDir = File(appDataDir, "downloads"),
         scope = scope,
         ffmpegPathProvider = { ffmpegBootstrap.resolveExecutable(settingsRepository.settings.value.ffmpegPath) },
-        streamResolverChain = { track, quality -> resolveStreamChain(track, quality) },
+        streamResolverChain = { track, quality, failed -> resolveStreamChain(track, quality, failed) },
         qualityProvider = { settingsRepository.settings.value.preferredQuality },
         onToast = { showToast(it) },
     )
@@ -424,6 +513,9 @@ class AppContainer(
     val queueState: StateFlow<QueueState> = queueController.state
 
     // Coarse-grained playback flows so non-seekbar screens do not recompose at 15 Hz
+    private val enrichedTrackOverrides = ConcurrentHashMap<String, Track>()
+    private var metadataEnrichJob: Job? = null
+
     private val _currentTrack = MutableStateFlow<Track?>(null)
     val currentTrack: StateFlow<Track?> = _currentTrack.asStateFlow()
 
@@ -659,7 +751,21 @@ class AppContainer(
 
         // Check/bootstrap FFmpeg automatically and check GitHub Releases for updates
         ffmpegBootstrap.ensureAvailableAsync(settingsRepository.settings.value.ffmpegPath, autoDownload = true)
+        ytDlpBootstrap.checkAvailabilityAsync()
         updateChecker.checkForUpdatesAsync(force = false, initialDelayMs = 4_000L)
+
+        // Sync personal media server & external streaming service libraries whenever sessions change
+        scope.launch {
+            var lastSessionKeys: Set<StreamingServiceId>? = null
+            streamingServices.state.collect { st ->
+                val keys = st.sessions.keys
+                if (keys != lastSessionKeys) {
+                    lastSessionKeys = keys
+                    if (keys.isNotEmpty()) refreshExternalLibrary()
+                    else _externalLibrary.value = ExternalLibrarySnapshot()
+                }
+            }
+        }
 
         // Sync tray tooltip, SMTC v2 timeline/controls, rich Toast Notification player, and coarse UI flows
         scope.launch {
@@ -724,7 +830,8 @@ class AppContainer(
                 val q = queueController.state.value
                 val settings = settingsRepository.settings.value
 
-                if (_currentTrack.value != track) _currentTrack.value = track
+                val effectiveTrack = if (track != null) enrichedTrackOverrides[track.id] ?: track else null
+                if (_currentTrack.value != effectiveTrack) _currentTrack.value = effectiveTrack
                 if (_currentTrackId.value != newId) _currentTrackId.value = newId
                 if (_isPlaying.value != playing) _isPlaying.value = playing
                 if (_activeSourceLabel.value != snap.activeSourceLabel) _activeSourceLabel.value = snap.activeSourceLabel
@@ -2263,19 +2370,22 @@ class AppContainer(
         )
     }
 
-    private suspend fun resolveStreamChain(track: Track, quality: AudioQualityTier): ResolvedStream? {
-        runCatching { extensionHost.resolveStream(track, quality) }
-            .onFailure { if (it is CancellationException) throw it }
-            .getOrNull()?.let { return it }
-        return try {
-            youtubeResolver.resolveStream(track, quality)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            System.err.println("[YouTubeResolver] ${t.message}")
-            null
-        }
-    }
+    private suspend fun resolveStreamChain(
+        track: Track,
+        quality: AudioQualityTier,
+        failedProviders: Set<String> = emptySet(),
+    ): ResolvedStream? = multiSourceResolver.resolveStream(
+        track = track,
+        quality = quality,
+        settings = settingsRepository.settings.value.audioSources,
+        sessions = streamingServices.state.value.sessions,
+        failedProviders = failedProviders,
+        extensionResolver = { t, q ->
+            runCatching { extensionHost.resolveStream(t, q) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+        },
+    )
 
     val karaokeState: StateFlow<KaraokeState>
         get() = audioEngine.karaoke.state
@@ -2459,39 +2569,55 @@ class AppContainer(
             return null to "Ошибка открытия потока: ${result.exceptionOrNull()?.message}"
         }
 
-        // 3. Orpheon JS extension -> built-in YouTube Music resolver (with 1x cache-invalidate retry on open failure)
-        var resolved = resolveStreamChain(track, quality)
-        if (resolved != null) {
-            var openedResult = runCatching {
+        // 3. Multi-source orchestrator: personal servers -> Orpheon -> parallel (YT / SoundCloud / Audius / Archive) -> yt-dlp
+        val failedProviders = LinkedHashSet<String>()
+        var retriedYoutubeOnce = false
+        var lastError: String? = null
+        repeat(5) {
+            val resolved = resolveStreamChain(track, quality, failedProviders) ?: return@repeat
+            val openedResult = runCatching {
                 decoderFactory.open(resolved.uri, resolved.headers, fallbackDurationMs = track.durationMs)
             }
-            if (openedResult.isFailure && resolved.providerId == "builtin.youtube") {
-                youtubeResolver.invalidateStream(track.id)
-                val retried = resolveStreamChain(track, quality)
-                if (retried != null) {
-                    resolved = retried
-                    openedResult = runCatching {
-                        decoderFactory.open(retried.uri, retried.headers, fallbackDurationMs = track.durationMs)
-                    }
-                }
-            }
-            // Cache ALL stream sources (built-in YouTube AND Orpheon extensions) in the background
-            if (openedResult.isSuccess && settingsRepository.settings.value.prefetchNextTrack) {
-                val r = resolved
-                scope.launch(Dispatchers.IO) { smartCache.prefetch(track, r.uri, r.headers) }
-            }
-            openedResult.getOrNull()?.let { opened ->
+            val opened = openedResult.getOrNull()
+            if (opened != null) {
                 val detail = (opened as? FfmpegPcmSource)?.recentStderr
                 if (!detail.isNullOrBlank()) System.err.println("[FFmpeg] $detail")
-                val r = resolved
+                if (settingsRepository.settings.value.prefetchNextTrack) {
+                    scope.launch(Dispatchers.IO) { smartCache.prefetch(track, resolved.uri, resolved.headers) }
+                }
                 val opener = {
                     smartCache.getCachedFile(track.id)?.let {
                         decoderFactory.open(it.toURI().toString(), fallbackDurationMs = track.durationMs)
-                    } ?: decoderFactory.open(r.uri, r.headers, fallbackDurationMs = track.durationMs)
+                    } ?: decoderFactory.open(resolved.uri, resolved.headers, fallbackDurationMs = track.durationMs)
                 }
-                return DualDeckAudioEngine.Deck(track, opened, r.providerLabel, trackLufs, albumLufs, openKaraokeSource = opener) to null
+                return DualDeckAudioEngine.Deck(track, opened, resolved.providerLabel, trackLufs, albumLufs, openKaraokeSource = opener) to null
             }
-            return null to "Ошибка декодера потока (проверьте FFmpeg): ${openedResult.exceptionOrNull()?.message}"
+
+            // On open failure (e.g. 403/expired URL), invalidate cache and fall back to next source
+            lastError = openedResult.exceptionOrNull()?.message
+            when (resolved.providerId) {
+                "builtin.youtube" -> {
+                    youtubeResolver.invalidateStream(track.id)
+                    if (!retriedYoutubeOnce) {
+                        retriedYoutubeOnce = true
+                    } else {
+                        failedProviders.add("builtin.youtube")
+                    }
+                }
+                "builtin.audius" -> {
+                    audiusResolver.invalidateStream(track.id)
+                    failedProviders.add("builtin.audius")
+                }
+                else -> {
+                    failedProviders.add(resolved.providerId)
+                    if (!resolved.providerId.startsWith("builtin.") && !resolved.providerId.startsWith("server.")) {
+                        failedProviders.add("extension")
+                    }
+                }
+            }
+        }
+        if (lastError != null && failedProviders.isNotEmpty()) {
+            return null to "Ошибка декодера потока (проверьте FFmpeg): $lastError"
         }
 
         return null to "Не найден источник звука для «${track.title}» — ${track.displayArtist}"
@@ -2512,6 +2638,30 @@ class AppContainer(
         musicVideoPlayer.onTrackChanged(track)
         scheduleSpeculativeNextPrefetch()
         maybeReplenishWaveQueue()
+        metadataEnrichJob?.cancel()
+        if ((track.artworkUrl.isNullOrBlank() && track.artworkPath.isNullOrBlank()) ||
+            (track.releaseDate.isNullOrBlank() && track.year == 0 && track.spotifyAlbumId.isNullOrBlank())
+        ) {
+            metadataEnrichJob = scope.launch(Dispatchers.IO) {
+                val enriched = metadataEnricher.enrich(track) ?: return@launch
+                val updated = track.copy(
+                    artworkUrl = track.artworkUrl ?: enriched.artworkUrl,
+                    releaseDate = track.releaseDate ?: enriched.releaseDate,
+                    isrc = track.isrc ?: enriched.isrc,
+                    album = track.album.ifBlank { enriched.album.orEmpty() },
+                )
+                if (updated != track) {
+                    if (enrichedTrackOverrides.size > 256) enrichedTrackOverrides.clear()
+                    enrichedTrackOverrides[track.id] = updated
+                    if (track.sourceType == TrackSourceType.LOCAL) {
+                        libraryRepository.upsertTracks(listOf(updated))
+                    }
+                    if (audioEngine.snapshot.value.currentTrack?.id == track.id) {
+                        _currentTrack.value = updated
+                    }
+                }
+            }
+        }
     }
 
     private fun loadHeatmapFor(track: Track) {

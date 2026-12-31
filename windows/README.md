@@ -48,6 +48,11 @@ sponsored by any music streaming service.
   - Нативный **Windows 10/11 SMTC v2** (чистый JNA WinRT COM): обложка, метаданные, **живая шкала перемотки**, shuffle/repeat и кнопки управления в Quick Settings (`Win+A`), оверлее громкости и на экране блокировки.
   - Интерактивные карточки уведомлений **Windows 11 (`Win+N`)** с обложкой и кнопками `⏮ / ⏯ / ⏭` (единая тихая обновляемая карточка с `AppUserModelID`).
   - Автозапуск вместе с Windows, открытие локальных аудиофайлов прямо из Проводника (`Spotishit.exe track.flac`), глобальные аппаратные медиа-клавиши (`RegisterHotKey`), тёмная шапка окна (DWM).
+- **Параллельный мульти-источник и библиотеки (v1.4.0)**:
+  - Оркестратор `MultiSourceStreamResolver` с приоритетами: личные медиасерверы (**Jellyfin**, **Subsonic/Navidrome**, **Plex** с автопоиском PMS endpoint) → **Orpheon JS** → параллельная гонка `first valid wins` (или **приоритет Lossless** с ожиданием FLAC до 1,5 с) между **YouTube / YT Music**, **Яндекс Музыкой** (официальный API), **SoundCloud** (только полные треки без превью), **Audius** (320 kbps open API) и **Internet Archive** (строгий CC0/CC BY/CC BY-SA) → резерв **`yt-dlp`** с установкой в 1 клик.
+  - Вкладки **«Медиасерверы»** и **«Сервисы»** в «Моей медиатеке» (Jellyfin, Subsonic, Plex, Яндекс Музыка, Deezer, Tidal, Apple Music).
+  - Кнопка **«Проверить источники»** с задержкой и статусом каждого провайдера, а также гостевое обогащение обложек, дат релиза и ISRC через Deezer / iTunes / MusicBrainz.
+  - **«Моя волна»** с нейроанализом музыки (**Discogs-EffNet ONNX**, 11 моделей ~25 МБ), Camelot-совместимостью переходов, **Winamp `.wsz` скинами** и синхронизацией с **Google Диском**.
 - **Дистрибуция и удобство «из коробки» (Блок 6)**:
   - **Автоустановка FFmpeg** в `%LOCALAPPDATA%\SpotishitDesktop\bin\ffmpeg.exe` с прогресс-баром при первом запуске.
   - **Вход в Spotify в 1 клик** через отдельное окно браузера Edge/Chrome/Brave (без ручного DevTools) + fallback через буфер обмена / cURL / JSON / `cookies.txt`.
