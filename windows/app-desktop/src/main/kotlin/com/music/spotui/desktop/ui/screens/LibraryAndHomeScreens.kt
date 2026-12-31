@@ -1163,7 +1163,7 @@ fun TrackTable(
         ) {
             itemsIndexed(tracks, key = { idx, t -> "${t.id}-$idx" }) { idx, track ->
                 val isCurrent = currentTrackId == track.id
-                val isLiked = track.id in likedTrackIds || track.liked
+                val isLiked = track.id in likedTrackIds
                 val interactionSource = remember { MutableInteractionSource() }
                 val hovered by interactionSource.collectIsHoveredAsState()
                 var menuOpen by remember { mutableStateOf(false) }

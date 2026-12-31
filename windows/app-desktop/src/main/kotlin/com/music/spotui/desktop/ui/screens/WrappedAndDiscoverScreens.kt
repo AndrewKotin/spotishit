@@ -318,7 +318,7 @@ fun DiscoverReelsScreen(
                                 onClick = { container.playFromList(feed, index, contextTitle = "Лента превью") },
                             )
                             SpotifyAddCircleButton(
-                                saved = active.id in likedIds || active.liked,
+                                saved = active.id in likedIds,
                                 onClick = { container.toggleLike(active) },
                                 size = 32.dp,
                             )

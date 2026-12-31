@@ -234,7 +234,7 @@ private fun TrayMiniPlayerCard(
     val likedIds by container.likedTrackIds.collectAsState()
 
     val track = snap.currentTrack
-    val isLiked = track?.let { it.id in likedIds || it.liked } ?: false
+    val isLiked = track?.let { it.id in likedIds } ?: false
     val ambient = rememberArtworkColor(
         artworkPath = track?.artworkPath,
         artworkUrl = track?.artworkUrl,

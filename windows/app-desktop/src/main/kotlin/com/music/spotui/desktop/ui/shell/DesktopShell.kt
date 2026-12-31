@@ -365,7 +365,7 @@ fun DesktopShell(
     }
 
     val likedCount = if (authState.isSignedIn) maxOf(spotifyLikedTotal, spotifyLikedTracks.size) else localTracks.count { it.liked }
-    val currentTrackLiked = currentTrack?.let { it.id in likedTrackIds || it.liked } ?: false
+    val currentTrackLiked = currentTrack?.let { it.id in likedTrackIds } ?: false
     val dspActive = settings.audio.equalizer.enabled || settings.audio.effect.isActive
 
     Box(

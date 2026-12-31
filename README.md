@@ -10,7 +10,7 @@ A modern Jetpack Compose & Compose Multiplatform interface, a gapless playback e
 word-synced lyrics and a sandboxed extension host, all in one open-source app.
 
 [![Download](https://img.shields.io/badge/Download-obeliskbots.us-e5484d?style=for-the-badge&logo=android&logoColor=white)](https://obeliskbots.us/spotishit)
-[![Windows Release](https://img.shields.io/badge/Windows%20x64-Portable%20v1.4.0-1ed760?style=for-the-badge&logo=windows&logoColor=black)](https://github.com/AndrewKotin/spotishit/releases)
+[![Windows Release](https://img.shields.io/badge/Windows%20x64-Portable%20v1.4.1-1ed760?style=for-the-badge&logo=windows&logoColor=black)](https://github.com/AndrewKotin/spotishit/releases)
 
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)
 ![Android 8+](https://img.shields.io/badge/Android-8%2B-3ddc84?logo=android&logoColor=white)

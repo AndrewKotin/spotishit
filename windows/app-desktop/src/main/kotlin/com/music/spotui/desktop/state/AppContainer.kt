@@ -448,6 +448,8 @@ class AppContainer(
     private val _spotifyLikedTracks = MutableStateFlow<List<Track>>(emptyList())
     val spotifyLikedTracks: StateFlow<List<Track>> = _spotifyLikedTracks.asStateFlow()
 
+    private val likedStateOverrides = ConcurrentHashMap<String, Boolean>()
+    private var likedCheckJob: Job? = null
     private val _likedTrackIds = MutableStateFlow<Set<String>>(emptySet())
     val likedTrackIds: StateFlow<Set<String>> = _likedTrackIds.asStateFlow()
 
@@ -608,19 +610,15 @@ class AppContainer(
         }
         audioEngine.start()
 
-        // Keep reactive likedTrackIds synced with local DB and loaded Spotify liked tracks
+        // Keep reactive likedTrackIds synced with local DB, loaded Spotify liked tracks, and optimistic overrides
         scope.launch {
-            libraryRepository.tracks.collect { local ->
-                val localLiked = local.asSequence().filter { it.liked }.map { it.id }.toSet()
-                val spLiked = _spotifyLikedTracks.value.asSequence().map { it.id }.toSet()
-                _likedTrackIds.value = localLiked + spLiked
+            libraryRepository.tracks.collect {
+                recomputeLikedTrackIds()
             }
         }
         scope.launch {
-            _spotifyLikedTracks.collect { sp ->
-                val localLiked = libraryRepository.tracks.value.asSequence().filter { it.liked }.map { it.id }.toSet()
-                val spLiked = sp.asSequence().map { it.id }.toSet()
-                _likedTrackIds.value = localLiked + spLiked
+            _spotifyLikedTracks.collect {
+                recomputeLikedTrackIds()
             }
         }
 
@@ -960,6 +958,7 @@ class AppContainer(
     }
 
     suspend fun signOutSpotify() {
+        likedStateOverrides.clear()
         spotifySession.signOut()
         _spotifyHomeFeed.value = null
         _spotifyPlaylists.value = emptyList()
@@ -2205,32 +2204,69 @@ class AppContainer(
         scope.launch { settingsRepository.update(transform) }
     }
 
+    private fun recomputeLikedTrackIds() {
+        val localLiked = libraryRepository.tracks.value.asSequence().filter { it.liked }.map { it.id }.toSet()
+        val spLiked = _spotifyLikedTracks.value.asSequence().map { it.id }.toSet()
+        val merged = HashSet<String>(localLiked.size + spLiked.size + likedStateOverrides.size)
+        merged.addAll(localLiked)
+        merged.addAll(spLiked)
+        for ((id, liked) in likedStateOverrides) {
+            if (liked) merged.add(id) else merged.remove(id)
+        }
+        _likedTrackIds.value = merged
+    }
+
     fun toggleLike(track: Track) {
-        val isCurrentlyLiked = track.id in _likedTrackIds.value || track.liked
+        val isCurrentlyLiked = track.id in _likedTrackIds.value
         val nextLiked = !isCurrentlyLiked
-        val prevIds = _likedTrackIds.value
-        _likedTrackIds.value = if (nextLiked) prevIds + track.id else prevIds - track.id
+        val prevOverride = likedStateOverrides[track.id]
+        val prevSpLiked = _spotifyLikedTracks.value
+        val prevSpTotal = _spotifyLikedTotal.value
+
+        likedStateOverrides[track.id] = nextLiked
+        recomputeLikedTrackIds()
+
+        fun revertLikedState() {
+            if (prevOverride == null) likedStateOverrides.remove(track.id)
+            else likedStateOverrides[track.id] = prevOverride
+            _spotifyLikedTracks.value = prevSpLiked
+            _spotifyLikedTotal.value = prevSpTotal
+            recomputeLikedTrackIds()
+        }
 
         scope.launch {
             if (track.sourceType == TrackSourceType.LOCAL) {
                 libraryRepository.setLiked(track.id, nextLiked)
+                likedStateOverrides.remove(track.id)
+                recomputeLikedTrackIds()
                 if (nextLiked) libraryRepository.setDisliked(track, false)
                 invalidateTasteCache()
                 showToast(if (nextLiked) "Добавлено в любимые треки" else "Удалено из любимых треков")
             } else if (!track.spotifyTrackId.isNullOrBlank() && spotifySession.isSignedIn) {
+                if (nextLiked) {
+                    val wasInList = prevSpLiked.any { it.id == track.id }
+                    _spotifyLikedTracks.value = listOf(track.copy(liked = true)) + prevSpLiked.filterNot { it.id == track.id }
+                    if (!wasInList) _spotifyLikedTotal.value = prevSpTotal + 1
+                } else {
+                    val wasInList = prevSpLiked.any { it.id == track.id }
+                    _spotifyLikedTracks.value = prevSpLiked.filterNot { it.id == track.id }
+                    if (wasInList) _spotifyLikedTotal.value = (prevSpTotal - 1).coerceAtLeast(0)
+                }
+                recomputeLikedTrackIds()
+
                 spotifyCatalog.setTrackLiked(track.spotifyTrackId!!, nextLiked)
                     .onSuccess {
                         if (nextLiked) libraryRepository.setDisliked(track, false)
                         invalidateTasteCache()
+                        saveSpotifySnapshotAsync()
                         showToast(if (nextLiked) "Добавлено в любимые треки" else "Удалено из любимых треков")
-                        refreshLikedSongsFirstPage()
                     }
                     .onFailure {
-                        _likedTrackIds.value = prevIds
+                        revertLikedState()
                         showToast("Не удалось обновить лайк в Spotify: ${it.message}")
                     }
             } else {
-                _likedTrackIds.value = prevIds
+                revertLikedState()
                 showToast("Войдите в Spotify, чтобы сохранять треки")
             }
         }
@@ -2638,6 +2674,20 @@ class AppContainer(
         musicVideoPlayer.onTrackChanged(track)
         scheduleSpeculativeNextPrefetch()
         maybeReplenishWaveQueue()
+        likedCheckJob?.cancel()
+        if (!track.spotifyTrackId.isNullOrBlank() &&
+            spotifySession.isSignedIn &&
+            track.id !in _likedTrackIds.value &&
+            !likedStateOverrides.containsKey(track.id)
+        ) {
+            likedCheckJob = scope.launch(Dispatchers.IO) {
+                val isLiked = spotifyCatalog.isTrackLiked(track.spotifyTrackId!!).getOrNull() ?: return@launch
+                if (isLiked && !likedStateOverrides.containsKey(track.id)) {
+                    likedStateOverrides[track.id] = true
+                    recomputeLikedTrackIds()
+                }
+            }
+        }
         metadataEnrichJob?.cancel()
         if ((track.artworkUrl.isNullOrBlank() && track.artworkPath.isNullOrBlank()) ||
             (track.releaseDate.isNullOrBlank() && track.year == 0 && track.spotifyAlbumId.isNullOrBlank())

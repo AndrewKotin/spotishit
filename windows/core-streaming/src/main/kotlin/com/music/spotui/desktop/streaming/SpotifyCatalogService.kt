@@ -464,6 +464,13 @@ class SpotifyCatalogService(
         }
     }
 
+    suspend fun isTrackLiked(spotifyTrackId: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        val uri = "spotify:track:$spotifyTrackId"
+        withAccountToken {
+            Spotify.inLibrary(listOf(uri)).map { it.firstOrNull() == true }
+        }
+    }
+
     suspend fun fetchSpotifyLyrics(spotifyTrackId: String): LyricsDocument? = withContext(Dispatchers.IO) {
         if (!session.isSignedIn || spotifyTrackId.isBlank()) return@withContext null
         val lyrics = withAccountToken { Spotify.lyrics(spotifyTrackId) }.getOrNull() ?: return@withContext null
